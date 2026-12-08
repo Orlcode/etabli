@@ -94,7 +94,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 # Variables possibles : ETABLI_URL (défaut http://localhost:8767/), ETABLI_OUT (défaut /tmp/etabli-tests)
 ```
 
-`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement ; `test_v71.py` les groupes. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
+`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement ; `test_v71.py` les groupes ; `test_v72.py` la fusion. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
 
 ## Historique des versions
 
@@ -114,6 +114,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.6.1 | Correctif : les boutons de tailles M3–M30 étaient des carrés blancs illisibles (bouton sans style de base) |
 | 0.7.0 | **Alignement** : dans Cotes, caler la forme choisie sur une autre forme (ou sur toute la pièce) : début / centre / fin, ou « juste avant / après » (posée contre) sur X, Y, Z |
 | 0.7.1 | **Groupes** : donner le même nom de groupe à plusieurs formes (champ `group`) pour les déplacer, tourner de ±90° (autour de Z, centre du groupe), dupliquer ou supprimer ensemble |
+| 0.7.2 | **Fusionner** : bouton qui remplace plusieurs formes « ajoute » cochées par un seul bloc (forme Fichier, même matière). Le mode « Commun » n'est plus proposé (les anciens projets qui l'utilisent s'ouvrent toujours, `mode: 'int'` reste calculé) |
 
 ## Idées en attente (proposées, pas encore faites)
 

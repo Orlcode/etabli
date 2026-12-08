@@ -23,10 +23,11 @@ import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
 import { convexHull } from './hull.js';
 import { fromPoly, toPoly, intersect } from './csg.js';
+import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.7.1';
+export const VERSION = '0.7.2';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -597,6 +598,72 @@ function threadHint(o) {
 }
 
 // =====================================================================
+//  FUSIONNER (v0.7.2) : plusieurs formes qui ajoutent → un seul bloc
+// =====================================================================
+// Le bloc obtenu est une forme « Fichier » : la matière est exactement la même
+// (rien n'est enlevé), mais les formes d'origine sont remplacées par ce bloc.
+// ↶ rend les formes d'origine.
+function mergeSection(o) {
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Fusionner avec d\'autres formes' }));
+  if (o.mode !== 'add') return el('div');
+  const others = state.project.objects.filter((x) => x.id !== o.id && x.mode === 'add' && !x.tpl);
+  if (!others.length) {
+    sec.append(el('p', { class: 'hint small', textContent: 'Ajoute une autre forme qui ajoute de la matière : tu pourras alors la fusionner avec celle-ci en un seul bloc.' }));
+    return sec;
+  }
+  state.mergePick = new Set([...(state.mergePick || [])].filter((id) => others.some((x) => x.id === id)));
+  for (const x of others) {
+    const cb = el('input', { type: 'checkbox', checked: state.mergePick.has(x.id) });
+    cb.addEventListener('change', () => { if (cb.checked) state.mergePick.add(x.id); else state.mergePick.delete(x.id); });
+    sec.append(el('label', { class: 'check' }, cb, el('span', { textContent: x.name })));
+  }
+  sec.append(el('button', { class: 'ghost-btn', textContent: '⧉ Fusionner les formes cochées avec celle-ci', onclick: () => mergeShapes(o.id) }));
+  sec.append(el('p', { class: 'hint small', textContent: 'Les formes cochées et celle-ci deviennent un seul bloc (même matière, rien n\'est enlevé). Ce bloc ne se règle plus par cotes : ↶ annule pour retrouver les formes d\'origine.' }));
+  return sec;
+}
+
+async function mergeShapes(mainId) {
+  const p = state.project;
+  const ids = [mainId, ...(state.mergePick || [])];
+  const objs = p.objects.filter((x) => ids.includes(x.id));
+  if (objs.length < 2) return toast('Coche au moins une autre forme à fusionner.', true);
+  const idx = objs.map((x) => p.objects.indexOf(x));
+  const lo = Math.min(...idx), hi = Math.max(...idx);
+  const between = p.objects.slice(lo, hi + 1).find((x) => !ids.includes(x.id) && x.mode !== 'add');
+  if (between) return toast(`« ${between.name} » (${MODE_LABEL[between.mode]}) est placée entre ces formes dans la liste : monte-la ou descends-la d'abord, sinon le résultat changerait.`, true);
+  busy('Fusion en cours…');
+  await nextFrame();
+  try {
+    const shapes = objs.flatMap((x) => expand(x).map(({ obj, cid, mir }) => {
+      const { poly } = shapeOf(obj, cid, mir);
+      return { mode: 'add', part: 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
+    }));
+    const tris = evalShapes(shapes);
+    if (!tris.length) throw new Error('La fusion est vide.');
+    const main = find(p, mainId);
+    const meshId = uid();
+    await db.putMesh(meshId, tris);
+    const info = registerMesh(meshId, tris);
+    const n = p.objects.filter((x) => x.name.startsWith('Bloc')).length + 1;
+    const block = {
+      id: uid(), type: 'mesh', name: `Bloc ${n}`, mode: 'add', part: main.part || 0, meshId,
+      p: { L: info.size[0], l: info.size[1], H: info.size[2] }, pos: info.center.slice(), rot: [0, 0, 0], useJeu: true,
+    };
+    state.mergePick = new Set();
+    change((pj) => {
+      const at = Math.max(...pj.objects.map((x, k) => (ids.includes(x.id) ? k : -1)));
+      pj.objects = pj.objects.flatMap((x, k) => (k === at ? [block] : ids.includes(x.id) ? [] : [x]));
+    });
+    select(block.id, true);
+    toast(`${objs.length} formes fusionnées en « ${block.name} ». ↶ pour annuler.`);
+  } catch (e) {
+    toast(`Fusion impossible : ${e.message}`, true);
+  } finally {
+    busy();
+  }
+}
+
+// =====================================================================
 //  ALIGNEMENT (v0.7) : caler une forme par rapport à une autre
 // =====================================================================
 // Boîte (min / max) d'une forme avec sa rotation, sans le jeu ni la répétition
@@ -976,9 +1043,10 @@ function renderDims() {
   const seg = el('div', { class: 'seg' },
     el('button', { class: `add${o.mode === 'add' ? ' on' : ''}`, textContent: '+ Ajouter', onclick: () => change((p) => (find(p, o.id).mode = 'add')) }),
     el('button', { class: `sub${o.mode === 'sub' ? ' on' : ''}`, textContent: '− Creuser', onclick: () => change((p) => (find(p, o.id).mode = 'sub')) }),
-    el('button', { class: `int${o.mode === 'int' ? ' on' : ''}`, textContent: '∩ Commun', onclick: () => change((p) => (find(p, o.id).mode = 'int')) }));
+    ...(o.mode === 'int' ? [el('button', { class: 'int on', textContent: '∩ Commun' })] : []));
+  if (o.mode !== 'int') seg.style.gridTemplateColumns = '1fr 1fr';
   form.append(el('div', { class: 'form-head' }, name), seg);
-  if (o.mode === 'int') form.append(el('p', { class: 'hint small', textContent: 'Garder le commun : de la pièce calculée jusqu\'ici, il ne reste que ce qui est aussi dans cette forme (ex. une sphère sur un cube donne un cube aux angles arrondis).' }));
+  if (o.mode === 'int') form.append(el('p', { class: 'hint small', textContent: 'Ancien mode « Commun » (n\'est plus proposé) : de la pièce calculée jusqu\'ici, il ne reste que ce qui est aussi dans cette forme. Pour le quitter, touche « + Ajouter » ou « − Creuser ».' }));
 
   // Couleur (seulement pour les formes qui ajoutent)
   if (o.mode === 'add') form.append(colorRow('Couleur', o.part || 0, (i) => change((p) => (find(p, o.id).part = i))));
@@ -1041,6 +1109,7 @@ function renderDims() {
   form.append(pos);
   form.append(alignSection(o));
   form.append(groupSection(o));
+  form.append(mergeSection(o));
 
   // Rotation
   const rot = el('div', { class: 'section' }, el('h4', { textContent: 'Rotation' }));
