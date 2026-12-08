@@ -18,20 +18,22 @@ import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
 import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields } from './shapes.js';
-import { TEMPLATES, PALETTE, defaults as tplDefaults, buildTemplate } from './templates.js';
-import { FONTS } from './text.js';
+import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
+import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
+import { convexHull } from './hull.js';
+import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.4.1';
+export const VERSION = '0.4.2';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 const COLOR_BAD = [0.9, 0.3, 0.28];
 const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
-const partColor = (i) => hexToRgb((PALETTE[i] || PALETTE[0])[1]);
+const partColor = (i) => hexToRgb(partHex(i));
 const GHOST_ADD = [0.35, 0.65, 1];
 const GHOST_SUB = [1, 0.3, 0.3];
 
@@ -394,13 +396,52 @@ function select(id, goToDims = false) {
 
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
 function shapeOf(obj, cacheId = obj.id) {
-  const key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
+  const clip = obj.clip && obj.mode === 'add';
+  let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
+  // Une forme « rognée » dépend aussi des autres formes : leur état fait partie de la clé
+  const others = clip ? state.project.objects.filter((o) => o.mode === 'add' && !o.clip && o.id !== obj.id) : [];
+  if (clip) key += JSON.stringify(others.map((o) => [o.id, o.p, o.f, o.pos, o.rot, o.rep, o.meshId]));
   const c = state.cache.get(cacheId);
   if (c && c.key === key) return c;
-  const poly = buildShape(obj, state.project.jeu, state.meshes);
+  let poly = buildShape(obj, state.project.jeu, state.meshes);
+  if (clip && others.length) poly = clipToSurface(poly, others);
   const entry = { key, poly, tris: polyToTris(poly) };
   state.cache.set(cacheId, entry);
   return entry;
+}
+
+// REMPLISSAGE : rogne une forme à la surface de la pièce.
+// On prend les points de la pièce autour de la forme, on tend un « film »
+// autour (enveloppe convexe), et on ne garde de la forme que ce qui est
+// sous ce film. Résultat : le remplissage affleure la surface au lieu de dépasser.
+function clipToSurface(poly, others) {
+  const size = Math.max(poly.max[0] - poly.min[0], poly.max[1] - poly.min[1], poly.max[2] - poly.min[2]);
+  const m = Math.max(5, size * 0.5);
+  const lo = poly.min.map((v) => v - m), hi = poly.max.map((v) => v + m);
+  const pts = [];
+  for (const o of others) {
+    // On prend les 3 sommets de chaque triangle qui TRAVERSE la zone (pas
+    // seulement ceux qui sont dedans : sur une grande face, les sommets
+    // peuvent être loin alors que la face passe juste à côté du creux)
+    const t = allTris(o);
+    for (let i = 0; i < t.length; i += 9) {
+      let ok = true;
+      for (let k = 0; k < 3 && ok; k++) {
+        const a0 = Math.min(t[i + k], t[i + 3 + k], t[i + 6 + k]), a1 = Math.max(t[i + k], t[i + 3 + k], t[i + 6 + k]);
+        if (a1 < lo[k] || a0 > hi[k]) ok = false;
+      }
+      if (ok) for (let j = 0; j < 9; j += 3) pts.push([t[i + j], t[i + j + 1], t[i + j + 2]]);
+    }
+  }
+  const hull = convexHull(pts);
+  if (!hull) return poly;
+  const hullPolys = fromPoly({ pos: new Float64Array(hull.flat(2)), sizes: new Uint32Array(hull.length).fill(3) });
+  const out = toPoly(intersect(fromPoly(poly), hullPolys));
+  if (!out.sizes.length) return poly;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < out.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], out.pos[i + k]); max[k] = Math.max(max[k], out.pos[i + k]); }
+  out.min = min; out.max = max;
+  return out;
 }
 
 // Répétition : une forme peut être recopiée en grille ou en cercle.
@@ -564,7 +605,7 @@ function renderInfos() {
     ['Volume (pièce pleine)', `${fmt(vol)} cm³`],
     ['Triangles', fmt(state.result.length / 9)],
   ];
-  if (state.parts.length > 1) rows.push(['Couleurs', state.parts.map((p) => PALETTE[p.part][0]).join(', ')]);
+  if (state.parts.length > 1) rows.push(['Couleurs', state.parts.map((p) => partName(p.part)).join(', ')]);
   for (const [k, v] of rows) box.append(el('span', { textContent: k }), el('b', { textContent: v }));
 }
 
@@ -608,7 +649,7 @@ function renderObjList() {
     const useless = o.mode === 'sub' && !seenAdd;
     if (o.mode === 'add') seenAdd = true;
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
-      el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${PALETTE[o.part || 0][1]}` : '' }),
+      el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' }),
       el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) })),
       el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : o.mode === 'sub' ? 'creuse' : 'ajoute' }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
@@ -692,6 +733,15 @@ function renderDims() {
 
   // Couleur (seulement pour les formes qui ajoutent)
   if (o.mode === 'add') form.append(colorRow('Couleur', o.part || 0, (i) => change((p) => (find(p, o.id).part = i))));
+
+  // Remplissage : rogner la forme à la surface des autres formes
+  if (o.mode === 'add' && o.type !== 'mesh') {
+    const cb = el('input', { type: 'checkbox', checked: !!o.clip });
+    cb.addEventListener('change', () => change((p) => { const t = find(p, o.id); if (cb.checked) t.clip = true; else delete t.clip; }));
+    form.append(el('div', { class: 'section' },
+      el('label', { class: 'check' }, cb, el('span', { textContent: 'Remplissage : rogner à la surface de la pièce' })),
+      el('p', { class: 'hint small', textContent: 'Pour boucher une encoche, une fente, un creux de n\'importe quelle forme : pose cette forme par-dessus, un peu plus grande. Elle est coupée là où elle dépasserait de la surface autour, et comble seulement le creux.' })));
+  }
 
   // Réglages qui ne sont pas des nombres (texte, police…)
   if (def.fields) {
@@ -808,18 +858,27 @@ function fieldRow(label, kind, value, options, onSet) {
       if (kind === 'font') op.style.fontFamily = FONTS.find((f) => f[0] === k)[2];
       input.append(op);
     }
+    if (kind === 'font') input.append(el('option', { value: '__import', textContent: '＋ Importer une police…' }));
     input.value = value;
-    input.addEventListener('change', () => onSet(input.value));
+    input.addEventListener('change', () => {
+      if (input.value === '__import') { input.value = value; importFontThen(onSet); return; }
+      onSet(input.value);
+    });
   }
   return el('label', { class: 'field' }, el('span', { textContent: label }), input);
 }
 
-// Choix d'une couleur parmi la palette
+// Choix d'une couleur : palette de filaments courants + « Autre couleur »
+// (le sélecteur du téléphone, pour n'importe quelle teinte)
 function colorRow(label, value, onSet) {
-  const row = el('div', { class: 'color-row' }, el('span', { textContent: label }));
+  const row = el('div', { class: 'color-row' }, el('span', { textContent: `${label} : ${partName(value)}` }));
   PALETTE.forEach(([name, hex], i) => row.append(el('button', {
     class: `swatch${i === value ? ' on' : ''}`, style: `background:${hex}`, title: name, 'aria-label': name, onclick: () => onSet(i),
   })));
+  const custom = typeof value === 'string';
+  const picker = el('input', { type: 'color', value: custom ? partHex(value) : '#FF6600', class: 'color-picker', 'aria-label': 'Autre couleur' });
+  picker.addEventListener('change', () => onSet(picker.value.toUpperCase()));
+  row.append(el('label', { class: `swatch custom${custom ? ' on' : ''}`, style: custom ? `background:${partHex(value)}` : '', title: 'Autre couleur' }, picker, el('span', { textContent: '🎨' })));
   return row;
 }
 
@@ -963,6 +1022,80 @@ function pickAt(x, y) {
     } catch { /* forme invalide : ignorée */ }
   }
   select(id, !!id);
+}
+
+// =====================================================================
+//  POLICES IMPORTÉES
+// ---------------------------------------------------------------------
+//  Le fichier de police est gardé dans le téléphone (IndexedDB) et
+//  « déclaré » au navigateur (FontFace) : le texte 3D peut alors l'utiliser.
+//  Il marche hors ligne. Chaque téléphone a ses propres polices : pour
+//  que ton père ait la même, il doit importer le même fichier.
+// =====================================================================
+async function registerFont(key, label, buffer) {
+  const family = `EtabliFont-${key}`;
+  const face = new FontFace(family, buffer);
+  await face.load(); // vérifie que le fichier est bien une police
+  document.fonts.add(face);
+  addCustomFont(key, `${label} (importée)`, `"${family}"`);
+}
+
+async function loadCustomFonts() {
+  for (const f of state.settings.fonts || []) {
+    try {
+      const buf = await db.getRaw(`font-${f.key}`);
+      if (buf) await registerFont(f.key, f.label, buf);
+    } catch (e) { console.warn('Police illisible', f.label, e); }
+  }
+}
+
+let pendingFontSet = null;
+function importFontThen(onSet) {
+  pendingFontSet = onSet;
+  $('#font-input').click();
+}
+
+async function importFont(file) {
+  busy(`Lecture de la police « ${file.name} »…`);
+  try {
+    const buffer = await file.arrayBuffer();
+    if (buffer.byteLength > 15e6) throw new Error('fichier trop gros (15 Mo maximum)');
+    const label = file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim().slice(0, 40) || 'Police';
+    const key = `${label.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24)}-${Date.now().toString(36)}`;
+    await registerFont(key, label, buffer.slice(0));
+    await db.putRaw(`font-${key}`, buffer);
+    state.settings.fonts = [...(state.settings.fonts || []), { key, label }];
+    db.saveSettings(state.settings);
+    renderFontList();
+    toast(`Police « ${label} » ajoutée.`);
+    if (pendingFontSet) pendingFontSet(key);
+  } catch (e) {
+    toast(`Police refusée : ${e.message.includes('FontFace') || e.name === 'SyntaxError' || e.name === 'NetworkError' ? 'ce fichier n\'est pas une police lisible (.ttf, .otf, .woff)' : e.message}`, true, 6000);
+  } finally {
+    pendingFontSet = null;
+    busy();
+  }
+}
+
+function renderFontList() {
+  const box = $('#font-list');
+  if (!box) return;
+  box.replaceChildren();
+  for (const f of state.settings.fonts || []) {
+    box.append(el('div', { class: 'font-row' },
+      el('span', { textContent: f.label, style: `font-family:"EtabliFont-${f.key}"` }),
+      el('button', {
+        class: 'mv', textContent: '🗑', 'aria-label': `Supprimer ${f.label}`,
+        onclick: async () => {
+          if (!confirm(`Supprimer la police « ${f.label} » ? Les textes qui l'utilisent passeront en police Classique.`)) return;
+          await db.deleteMeshes([`font-${f.key}`]);
+          removeCustomFont(f.key);
+          state.settings.fonts = state.settings.fonts.filter((x) => x.key !== f.key);
+          db.saveSettings(state.settings);
+          renderFontList();
+        },
+      })));
+  }
 }
 
 // =====================================================================
@@ -1169,11 +1302,29 @@ function measureAt(x, y) {
   state.lastPoint = point;
   $('#measure-text').innerHTML = lines.map((l) => `<div>${l}</div>`).join('');
   $('#plug-btn').hidden = !state.lastHole;
+  $('#fill-btn').hidden = false;
   $('#plug-btn').textContent = state.lastHole ? `Boucher ce trou (Ø ${fmt(round2(state.lastHole.D + PLUG_EXTRA))})` : '';
   $('#measure-card').hidden = false;
 }
 
 // Crée un cylindre qui remplit exactement le trou mesuré
+// Crée un pavé « remplissage » centré sur le point touché
+function fillHere() {
+  const P = state.lastPoint;
+  if (!P) return;
+  const p = state.project;
+  const count = p.objects.filter((o) => o.name.startsWith('Remplissage')).length + 1;
+  const obj = {
+    id: uid(), type: 'box', name: `Remplissage ${count}`, mode: 'add', part: 0, clip: true,
+    p: { L: 10, l: 10, H: 10, r: 0, c: 0, cb: 0 }, f: { edge: 'chamfer' },
+    pos: P.map((v) => round2(v)), rot: [0, 0, 0], useJeu: true,
+  };
+  setMeasuring(false);
+  change((pr) => pr.objects.push(obj));
+  select(obj.id, true);
+  toast('Remplissage ajouté : agrandis-le dans les Cotes pour couvrir tout le creux.', false, 5000);
+}
+
 function plugHole() {
   const h = state.lastHole;
   if (!h) return;
@@ -1233,7 +1384,7 @@ async function exportAs(kind) {
       blob = writeSTL(await computeUnion(), name);
     } else {
       // 3MF : une pièce par couleur (le trancheur peut donner un filament à chacune)
-      blob = write3MF(state.parts.map((p) => ({ name: PALETTE[p.part][0], tris: p.tris, color: PALETTE[p.part][1] })), name);
+      blob = write3MF(state.parts.map((p) => ({ name: partName(p.part), tris: p.tris, color: partHex(p.part) })), name);
     }
     download(blob, `${name}.${kind}`);
     toast(`${name}.${kind} enregistré dans Téléchargements.`);
@@ -1256,6 +1407,13 @@ function bindUI() {
   $('#version').textContent = `v${VERSION}`;
 
   $('#new-btn').addEventListener('click', newProject);
+  $('#font-input').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) importFont(f); else pendingFontSet = null;
+  });
+  $('#font-add-btn').addEventListener('click', () => importFontThen(null));
+  renderFontList();
   for (const b of $$('[data-template]')) b.addEventListener('click', () => newFromTemplate(b.dataset.template));
   $('#file-input').addEventListener('change', (e) => {
     const f = e.target.files[0];
@@ -1302,6 +1460,37 @@ function bindUI() {
   $('#measure-btn').addEventListener('click', () => setMeasuring(!state.measuring));
   $('#measure-close').addEventListener('click', () => setMeasuring(false));
   $('#plug-btn').addEventListener('click', plugHole);
+  $('#fill-btn').addEventListener('click', fillHere);
+
+  // Poignée pour régler la taille de la vue 3D / du panneau de commandes
+  const editor = $('#editor');
+  const applyLayout = () => {
+    editor.style.setProperty('--view-h', `${state.settings.viewH || 46}dvh`);
+    editor.classList.toggle('folded', !!state.settings.folded);
+    $('#fold-btn').textContent = state.settings.folded ? '▴ Afficher les commandes' : '▾';
+    viewer?.requestRender();
+  };
+  applyLayout();
+  const grip = $('#resizer');
+  let startY = null, startH = 0;
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.target.id === 'fold-btn') return;
+    grip.setPointerCapture(e.pointerId);
+    startY = e.clientY;
+    startH = $('.view-wrap').getBoundingClientRect().height;
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (startY === null) return;
+    const h = Math.max(140, Math.min(window.innerHeight - 160, startH + e.clientY - startY));
+    state.settings.viewH = Math.round((h / window.innerHeight) * 1000) / 10;
+    state.settings.folded = false;
+    applyLayout();
+  });
+  const endGrip = () => { if (startY !== null) { startY = null; db.saveSettings(state.settings); } };
+  grip.addEventListener('pointerup', endGrip);
+  grip.addEventListener('pointercancel', endGrip);
+  $('#fold-btn').addEventListener('click', () => { state.settings.folded = !state.settings.folded; db.saveSettings(state.settings); applyLayout(); });
+  $$('.tab').forEach((t) => t.addEventListener('click', () => { if (state.settings.folded) { state.settings.folded = false; db.saveSettings(state.settings); applyLayout(); } }));
   $('#export-stl').addEventListener('click', () => exportAs('stl'));
   $('#export-3mf').addEventListener('click', () => exportAs('3mf'));
 
@@ -1350,6 +1539,7 @@ async function start() {
     toast(e.message, true, 10000);
   }
   startWorker();
+  await loadCustomFonts();
   bindUI();
   history.replaceState({ screen: 'library' }, '');
   await showLibrary();
@@ -1371,4 +1561,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { get viewer() { return viewer; }, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { get viewer() { return viewer; }, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };

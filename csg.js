@@ -285,3 +285,16 @@ export function subtract(A, B) {
   for (const f of fb) if (inA.inside(probe(f, 1)) && inA.inside(probe(f, -1))) out.push(flip(f));
   return out;
 }
+
+// A ∩ B : seulement la partie commune aux deux formes
+// (sert à « rogner » une forme : par exemple un remplissage à la surface de la pièce)
+export function intersect(A, B) {
+  const a = nearFar(A, boxOfList(B)), b = nearFar(B, boxOfList(A));
+  const fa = fragment(a.near, b.near), fb = fragment(b.near, a.near);
+  const inA = new Classifier(A), inB = new Classifier(B);
+  const out = [];
+  // Faces de A qui sont dans B (une face commune n'est gardée qu'une fois : celle de A)
+  for (const f of fa) if (inB.inside(probe(f, -1))) out.push(f);
+  for (const f of fb) if (inA.inside(probe(f, -1)) && inA.inside(probe(f, 1))) out.push(f);
+  return out;
+}

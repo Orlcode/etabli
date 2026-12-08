@@ -66,6 +66,14 @@ export function putMesh(id, positions) {
   });
 }
 
+// Fichiers bruts (ex. polices importées), rangés dans le même tiroir
+export function putRaw(id, buffer) {
+  return run(['meshes'], 'readwrite', (tx) => { tx.objectStore('meshes').put({ id, positions: buffer }); });
+}
+export function getRaw(id) {
+  return run(['meshes'], 'readonly', (tx) => tx.objectStore('meshes').get(id)).then((m) => (m ? m.positions : null));
+}
+
 export function deleteMeshes(ids) {
   return run(['meshes'], 'readwrite', (tx) => { for (const id of ids) tx.objectStore('meshes').delete(id); });
 }

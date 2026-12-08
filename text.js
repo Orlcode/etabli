@@ -25,6 +25,15 @@ export const FONTS = [
   ['machine', 'Machine à écrire', '"Droid Sans Mono", "Courier New", "DejaVu Sans Mono", monospace'],
 ];
 
+// Polices importées par l'utilisateur (fichiers .ttf / .otf / .woff)
+export function addCustomFont(key, label, family) {
+  if (!FONTS.some((f) => f[0] === key)) FONTS.push([key, label, family]);
+}
+export function removeCustomFont(key) {
+  const i = FONTS.findIndex((f) => f[0] === key);
+  if (i >= 0) FONTS.splice(i, 1);
+}
+
 const cache = new Map();
 
 function makeCanvas(w, h) {

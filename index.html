@@ -51,7 +51,13 @@
         <label>Z<input id="plate-z" inputmode="decimal"></label>
       </div>
       <p class="hint small">Par défaut : 256 × 256 × 256 (Elegoo Centauri Carbon).</p>
+
+      <h3>Polices ajoutées</h3>
+      <p class="hint small">Télécharge une police (fichier <b>.ttf</b>, <b>.otf</b> ou <b>.woff</b>, par exemple sur Google Fonts ou dafont), puis importe-la ici. Elle apparaîtra dans la liste des polices des textes. Elle reste dans ce téléphone et marche hors ligne.</p>
+      <div id="font-list"></div>
+      <button id="font-add-btn" class="ghost-btn">＋ Importer une police</button>
     </details>
+    <input type="file" id="font-input" hidden>
   </main>
 </section>
 
@@ -75,9 +81,16 @@
       <div id="measure-text"></div>
       <div class="measure-actions">
         <button id="plug-btn" class="primary small" hidden>Boucher ce trou</button>
+        <button id="fill-btn" class="primary small" hidden>Remplir cette zone</button>
         <button id="measure-close" class="ghost-small">Terminer</button>
       </div>
     </div>
+  </div>
+
+  <!-- Poignée : faire glisser pour agrandir la vue 3D ou le panneau -->
+  <div class="resizer" id="resizer" aria-label="Glisser pour changer la taille du panneau">
+    <span class="grip"></span>
+    <button id="fold-btn" class="fold-btn" aria-label="Replier les commandes">▾</button>
   </div>
 
   <nav class="tabs">

@@ -13,9 +13,18 @@ import { textShapes } from './text.js';
 
 // Couleurs d'aperçu (dans le trancheur, on choisit le vrai filament)
 export const PALETTE = [
+  // (les 6 premières gardent leur place : les anciens projets s'en servent)
   ['Orange', '#F28C33'], ['Blanc', '#F2F2F2'], ['Violet', '#8E5BD6'],
   ['Rose', '#F27DB8'], ['Bleu', '#4F8FE6'], ['Noir', '#3A3A3A'],
+  ['Rouge', '#D93A3A'], ['Jaune', '#F2D43A'], ['Vert', '#3FA34D'],
+  ['Vert clair', '#9BD45A'], ['Turquoise', '#2EC4B6'], ['Bleu marine', '#23366B'],
+  ['Marron', '#7A4A2A'], ['Beige', '#E3CFA8'], ['Gris', '#9A9EA6'],
+  ['Argent', '#C9CED6'], ['Doré', '#C9A227'], ['Transparent', '#D8ECF2'],
 ];
+
+// Une couleur peut être un numéro de la palette, ou un code libre « #RRGGBB »
+export const partHex = (p) => (typeof p === 'string' && /^#[0-9a-f]{6}$/i.test(p) ? p.toUpperCase() : (PALETTE[p] || PALETTE[0])[1]);
+export const partName = (p) => (typeof p === 'string' ? `Couleur ${partHex(p)}` : (PALETTE[p] || PALETTE[0])[0]);
 
 const r2 = (v) => Math.round(v * 100) / 100;
 const fmtD = (v) => String(r2(v)).replace('.', ',');
