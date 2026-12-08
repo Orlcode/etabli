@@ -76,6 +76,15 @@
 - Le filet à gauche est le miroir du filet à droite.
 - Non testé sur un vrai Android ni imprimé : les tests tournent dans Chrome (taille téléphone, rendu logiciel).
 
+## v0.8 : points à connaître
+
+- **Découpe** (`cut.js`) : coupe chaque couleur par un plan (intersection avec deux grands pavés), pose les plots sur la moitié basse (côté − de l'axe) et perce la moitié haute (Ø plot + 2 × jeu). Un plot n'est posé que si 9 points du cylindre (à 3 hauteurs) sont dans la matière (lancer de rayon). Mise à plat = rotation (jamais un miroir) pour que la face de coupe soit sur le plateau.
+- **Esquisse** : `f.pts` = contour fermé ; extrusion `p.H`, révolution `p.A` (profil X ≥ 0 autour de l'axe vertical). `checkSketch()` refuse un contour qui se croise ou sans surface. Le jeu de la pièce n'est PAS appliqué à une esquisse.
+- **Arêtes choisies** : `o.edges = {k:[clés], s, kind}` ; chaque arête est enlevée par soustraction d'un prisme (`edgeCutter`). Réservé au pavé sans arrondi ni bords dessus/dessous.
+- **Coque creuse** : `o.shell = {t, open}` ; la forme moins la même forme rétrécie de `t`. Pavé, cylindre plein, cône, sphère, prisme.
+- **Modèles** : `charniere`, `clip`, `boitier`, `supporttel` dans `templates.js` (les formes « creuse » doivent venir AVANT l'axe de la charnière pour ne pas le percer).
+- Non testé sur un vrai Android ; aucune de ces pièces n'a été imprimée (jeux de la charnière à valider sur une vraie imprimante).
+
 ## Tests
 
 
@@ -94,7 +103,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 # Variables possibles : ETABLI_URL (défaut http://localhost:8767/), ETABLI_OUT (défaut /tmp/etabli-tests)
 ```
 
-`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement ; `test_v71.py` les groupes ; `test_v72.py` la fusion. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
+`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement ; `test_v71.py` les groupes ; `test_v72.py` la fusion ; `cut.mjs`, `templates_v8.mjs` et `test_v8_*.py` la v0.8 (variantes, découpe, esquisse, arêtes, modèles, jeu, coque). `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
 
 ## Historique des versions
 
@@ -115,6 +124,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.7.0 | **Alignement** : dans Cotes, caler la forme choisie sur une autre forme (ou sur toute la pièce) : début / centre / fin, ou « juste avant / après » (posée contre) sur X, Y, Z |
 | 0.7.1 | **Groupes** : donner le même nom de groupe à plusieurs formes (champ `group`) pour les déplacer, tourner de ±90° (autour de Z, centre du groupe), dupliquer ou supprimer ensemble |
 | 0.7.2 | **Fusionner** : bouton qui remplace plusieurs formes « ajoute » cochées par un seul bloc (forme Fichier, même matière). Le mode « Commun » n'est plus proposé (les anciens projets qui l'utilisent s'ouvrent toujours, `mode: 'int'` reste calculé) |
+| 0.8.0 | **Variantes** de cotes nommées (jeux de valeurs « petit / grand ») ; **Découpe en deux** avec plots d'assemblage (`cut.js`, onglet Exporter) ; **Esquisse 2D** extrudée ou tournée (type `sketch`) ; **chanfreins / congés sur arêtes choisies** (pavé, `o.edges`) ; **bibliothèque de pièces** (charnière, clip à câble, boîtier à vis, support téléphone) ; **jeu par défaut** réglable + boutons de jeu usuels ; **coque creuse** (`o.shell`) |
 
 ## Idées en attente (proposées, pas encore faites)
 

@@ -1,5 +1,6 @@
-import { extrudeShapes } from './polygon.js';
+import { extrudeShapes, triangulate, area } from './polygon.js';
 import { textShapes } from './text.js';
+import { fromPoly, toPoly, subtract } from './csg.js';
 
 // =====================================================================
 //  shapes.js — La mallette : fabrication des formes de base
@@ -77,6 +78,12 @@ export const SHAPES = {
       ['starts', 'Nombre de filets (entrées)', 'select', '1', [['1', '1 (normal)'], ['2', '2 (bocal, vissage rapide)'], ['3', '3'], ['4', '4']]],
       ['hand', 'Sens', 'select', 'right', [['right', 'À droite (normal)'], ['left', 'À gauche (inversé)']]],
       ['cham', 'Chanfrein d\'entrée aux bouts', 'bool', true]],
+  },
+  sketch: {
+    label: 'Esquisse', icon: '✎',
+    params: [['H', 'Épaisseur (extrusion)', 10], ['A', 'Angle (révolution : 360 = tour complet)', 360]],
+    fields: [['op', 'Opération', 'select', 'extrude', [['extrude', 'Extrusion (dessin 2D → épaisseur)'], ['revolve', 'Révolution (profil tourné autour de l\'axe)']]],
+      ['pts', 'Dessin', 'sketch', [[-20, -10], [20, -10], [20, 10], [-20, 10]]]],
   },
   plate: {
     label: 'Plaque', icon: '▭',
@@ -543,6 +550,96 @@ function makeThread(p, f, mode) {
   return poly;
 }
 
+
+// --- Esquisse 2D : extrusion ou révolution (v0.8) ---------------------
+// f.pts = [[x, y], …] : contour fermé (le dernier point rejoint le premier).
+//  - Extrusion  : le contour est dessiné vu de dessus (x, y), puis monte de H.
+//  - Révolution : x = distance à l'axe (≥ 0), y = hauteur ; le profil tourne
+//                 autour de l'axe vertical sur l'angle A (360° = tour complet).
+export const SKETCH_MAX_POINTS = 200;
+
+function segCross(p1, p2, p3, p4) {
+  const c = (a, b, d) => (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+  const d1 = c(p3, p4, p1), d2 = c(p3, p4, p2), d3 = c(p1, p2, p3), d4 = c(p1, p2, p4);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+// Vérifie le contour ; renvoie une copie anti-horaire, ou lance une erreur claire
+export function checkSketch(pts) {
+  if (!Array.isArray(pts) || pts.length < 3) throw new Error('Esquisse : il faut au moins 3 points.');
+  if (pts.length > SKETCH_MAX_POINTS) throw new Error(`Esquisse : ${SKETCH_MAX_POINTS} points au maximum.`);
+  const loop = pts.map(([x, y]) => [+x, +y]);
+  if (loop.some(([x, y]) => !Number.isFinite(x) || !Number.isFinite(y))) throw new Error('Esquisse : un point a une valeur invalide.');
+  // pas de points confondus à la suite
+  for (let i = 0; i < loop.length; i++) {
+    const j = (i + 1) % loop.length;
+    if (Math.hypot(loop[i][0] - loop[j][0], loop[i][1] - loop[j][1]) < 1e-6) throw new Error('Esquisse : deux points se touchent (même position).');
+  }
+  for (let i = 0; i < loop.length; i++) for (let j = i + 1; j < loop.length; j++) {
+    if (j === i + 1 || (i === 0 && j === loop.length - 1)) continue;
+    if (segCross(loop[i], loop[(i + 1) % loop.length], loop[j], loop[(j + 1) % loop.length])) throw new Error('Esquisse : le contour se croise lui-même.');
+  }
+  const a = area(loop);
+  if (Math.abs(a) < 1e-6) throw new Error('Esquisse : le dessin n\'a aucune surface (points alignés).');
+  return a < 0 ? loop.slice().reverse() : loop;
+}
+
+function makeSketch(p, f) {
+  const loop = checkSketch(f.pts);
+  const b = new Builder();
+  if (f.op !== 'revolve') {
+    extrudeShapes(b, [{ outer: loop, holes: [] }], -p.H / 2, p.H / 2);
+    return b.done();
+  }
+  if (loop.some(([x]) => x < -1e-9)) throw new Error('Révolution : tous les points doivent être à droite de l\'axe (X ≥ 0).');
+  const A = Math.max(1, Math.min(360, +p.A || 360));
+  const full = A >= 359.999;
+  const R = Math.max(...loop.map(([x]) => x));
+  const N = Math.max(8, Math.ceil((segments(2 * Math.max(R, 1)) * A) / 360));
+  const ring = (k) => {
+    const th = ((full && k === N ? 0 : k) / N) * ((A * Math.PI) / 180);
+    return [Math.cos(th), Math.sin(th)];
+  };
+  const P = (i, k) => { const [c, s2] = ring(k); const [x, z] = loop[i]; return [x * c, x * s2, z]; };
+  const same = (u, v) => Math.abs(u[0] - v[0]) + Math.abs(u[1] - v[1]) + Math.abs(u[2] - v[2]) < 1e-9;
+  const addQuad = (pts) => { const q = pts.filter((pt, i) => !same(pt, pts[(i + 1) % pts.length])); if (q.length >= 3) b.add(q); };
+  for (let k = 0; k < N; k++) for (let i = 0; i < loop.length; i++) {
+    const j = (i + 1) % loop.length;
+    addQuad([P(i, k), P(i, k + 1), P(j, k + 1), P(j, k)]);
+  }
+  if (!full) {
+    for (const [tri0, tri1, tri2] of triangulate(loop)) {
+      const q = (pt, k) => { const [c, s2] = ring(k); return [pt[0] * c, pt[0] * s2, pt[1]]; };
+      b.add([q(tri0, 0), q(tri1, 0), q(tri2, 0)]); // départ
+      b.add([q(tri2, N), q(tri1, N), q(tri0, N)]); // arrivée
+    }
+  }
+  const poly = b.done();
+  return poly;
+}
+
+
+// Si les faces regardent vers l'intérieur (volume négatif), on les retourne
+function fixSolid(poly) {
+  let v = 0, o = 0;
+  const a = poly.pos;
+  for (const sz of poly.sizes) {
+    for (let k = 1; k < sz - 1; k++) {
+      const A = o * 3, B = (o + k) * 3, C = (o + k + 1) * 3;
+      v += a[A] * (a[B + 1] * a[C + 2] - a[B + 2] * a[C + 1]) - a[A + 1] * (a[B] * a[C + 2] - a[B + 2] * a[C]) + a[A + 2] * (a[B] * a[C + 1] - a[B + 1] * a[C]);
+    }
+    o += sz;
+  }
+  if (v >= 0) return poly;
+  const out = new Float64Array(a.length);
+  o = 0;
+  for (const sz of poly.sizes) {
+    for (let k = 0; k < sz; k++) { const from = (o + sz - 1 - k) * 3, to = (o + k) * 3; out[to] = a[from]; out[to + 1] = a[from + 1]; out[to + 2] = a[from + 2]; }
+    o += sz;
+  }
+  return { pos: out, sizes: poly.sizes };
+}
+
 // --- Symétrie (miroir) ------------------------------------------------
 // Retourne la forme par rapport au plan « axe = at » (axe 0 = X, 1 = Y, 2 = Z).
 // Chaque face doit aussi être parcourue à l'envers, sinon elle regarderait
@@ -618,6 +715,132 @@ function makePlate(p, f) {
   return b.done();
 }
 
+
+
+// --- Chanfreins / congés sur arêtes choisies (v0.8) ---------------------
+// obj.edges = { k: ['x-+', …], s: taille, kind: 'chamfer' | 'fillet' }
+// Clé d'une arête : axe (x, y ou z) puis le signe des deux autres axes (dans l'ordre x, y, z).
+// Ex. 'x-+' = arête le long de X, côté Y négatif et Z positif (dessus, avant).
+export const EDGE_LIST = [
+  ['x-+', 'Dessus · avant'], ['x++', 'Dessus · arrière'], ['y-+', 'Dessus · gauche'], ['y++', 'Dessus · droite'],
+  ['x--', 'Dessous · avant'], ['x+-', 'Dessous · arrière'], ['y--', 'Dessous · gauche'], ['y+-', 'Dessous · droite'],
+  ['z--', 'Vertical · avant gauche'], ['z+-', 'Vertical · avant droite'], ['z-+', 'Vertical · arrière gauche'], ['z++', 'Vertical · arrière droite'],
+];
+
+function signedVolume(list) { // positif si les faces regardent vers l'extérieur
+  let v = 0;
+  for (const poly of list) {
+    const a = poly.v[0];
+    for (let k = 1; k < poly.v.length - 1; k++) {
+      const b = poly.v[k], c = poly.v[k + 1];
+      v += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    }
+  }
+  return v;
+}
+
+// Le « gabarit » qui enlève un coin : un prisme le long de l'arête
+function edgeCutter(key, dims, c, kind) {
+  const ax = 'xyz'.indexOf(key[0]);
+  const others = [0, 1, 2].filter((k) => k !== ax);
+  const s1 = key[1] === '+' ? 1 : -1, s2 = key[2] === '+' ? 1 : -1;
+  const e = 0.3; // dépasse de la forme pour une coupe nette
+  // Profil dans (i, j) = distances vers l'intérieur depuis l'arête, sens anti-horaire
+  let prof;
+  if (kind === 'fillet') {
+    prof = [[-e, -e], [c, -e], [c, 0]];
+    const n = 20;
+    for (let k = 1; k < n; k++) { const th = (-90 - (90 * k) / n) * (Math.PI / 180); prof.push([c + c * Math.cos(th), c + c * Math.sin(th)]); }
+    prof.push([0, c], [-e, c]);
+  } else prof = [[-e, -e], [c + e, -e], [-e, c + e]];
+  const t0 = -dims[ax] / 2 - e, t1 = dims[ax] / 2 + e;
+  const W = (i, j, t) => { const w = [0, 0, 0]; w[others[0]] = s1 * dims[others[0]] / 2 - s1 * i; w[others[1]] = s2 * dims[others[1]] / 2 - s2 * j; w[ax] = t; return w; };
+  const b = new Builder();
+  const top = prof.map(([i, j]) => W(i, j, t1)), bot = prof.map(([i, j]) => W(i, j, t0));
+  for (let k = 1; k < prof.length - 1; k++) { b.add([top[0], top[k], top[k + 1]]); b.add([bot[0], bot[k + 1], bot[k]]); }
+  for (let k = 0; k < prof.length; k++) { const m = (k + 1) % prof.length; b.add([bot[k], bot[m], top[m], top[k]]); }
+  let list = fromPoly(b.done());
+  if (signedVolume(list) < 0) { // symétrie des axes : on retourne les faces
+    const p = b.done(); const out = { pos: new Float64Array(p.pos.length), sizes: p.sizes };
+    let o = 0;
+    for (const sz of p.sizes) { for (let k = 0; k < sz; k++) { const from = (o + sz - 1 - k) * 3, to = (o + k) * 3; out.pos[to] = p.pos[from]; out.pos[to + 1] = p.pos[from + 1]; out.pos[to + 2] = p.pos[from + 2]; } o += sz; }
+    list = fromPoly(out);
+  }
+  return list;
+}
+
+function applyEdges(obj, p, poly) {
+  const ed = obj.edges;
+  const keys = (ed.k || []).filter((k) => EDGE_LIST.some(([x]) => x === k));
+  if (!keys.length || !(ed.s > 0)) return poly;
+  if (obj.type !== 'box') return poly;
+  if ((p.r || 0) > 0 || (p.c || 0) > 0 || (p.cb || 0) > 0) throw new Error('Arêtes choisies : mets d\'abord « Arrondi des angles » et les bords dessus/dessous à 0.');
+  const dims = [p.L, p.l, p.H];
+  const c = ed.s;
+  const m = Math.min(...dims) / 2;
+  if (c >= m - 0.05) throw new Error(`Arêtes choisies : taille trop grande (maximum ${Math.floor((m - 0.06) * 100) / 100} mm).`);
+  let list = fromPoly(poly);
+  for (const k of keys) list = subtract(list, edgeCutter(k, dims, c, ed.kind === 'fillet' ? 'fillet' : 'chamfer'));
+  return toPoly(list);
+}
+
+// --- Coque creuse (v0.8) -----------------------------------------------
+// Formes de base qui savent se vider : la forme moins la même forme rétrécie de
+// l'épaisseur de paroi « t » (par-dessus et/ou par-dessous : ouvert).
+// obj.shell = { t: épaisseur en mm, open: 'none' | 'top' | 'bottom' }
+export const SHELLABLE = ['box', 'cyl', 'cone', 'sphere', 'prism'];
+
+export function shellOK(obj) {
+  if (!SHELLABLE.includes(obj.type) || obj.mode !== 'add') return false;
+  if (obj.type === 'cyl' && obj.p.Di > 0) return false; // un tube est déjà creux
+  if (obj.type === 'prism' && obj.p.Di > 0) return false;
+  return true;
+}
+
+function innerParams(obj, p, f, t, open) {
+  const k = open === 'none' ? 2 * t : t; // épaisseur retirée en hauteur
+  const q = { ...p };
+  const need = (v, what) => { if (!(v > 0.2)) throw new Error(`Coque : paroi de ${t} mm trop épaisse pour ${what}.`); return v; };
+  switch (obj.type) {
+    case 'box': q.L = need(p.L - 2 * t, 'la longueur'); q.l = need(p.l - 2 * t, 'la largeur'); q.H = need(p.H - k, 'la hauteur'); q.r = Math.max(0, (p.r || 0) - t); q.c = Math.max(0, (p.c || 0) - t); q.cb = Math.max(0, (p.cb || 0) - t); break;
+    case 'cyl': q.D = need(p.D - 2 * t, 'le diamètre'); q.H = need(p.H - k, 'la hauteur'); q.c = Math.max(0, (p.c || 0) - t); q.cb = Math.max(0, (p.cb || 0) - t); break;
+    case 'cone': q.D1 = need(p.D1 - 2 * t, 'le diamètre du bas'); q.D2 = p.D2 > 0 ? need(p.D2 - 2 * t, 'le diamètre du haut') : 0; q.H = need(p.H - k, 'la hauteur'); break;
+    case 'sphere': q.D = need(p.D - 2 * t, 'le diamètre'); break;
+    case 'prism': q.S = need(p.S - 2 * t, 'la cote'); q.H = need(p.H - k, 'la hauteur'); break;
+    default: break;
+  }
+  return q;
+}
+
+function applyShell(obj, p, f, poly, make) {
+  const sh = obj.shell;
+  const t = +sh.t;
+  if (!(t > 0) || !shellOK(obj)) return poly;
+  const open = obj.type === 'sphere' ? 'none' : sh.open || 'none';
+  const q = innerParams(obj, p, f, t, open);
+  const inner = make(q);
+  // La cavité est centrée ; ouverte, elle est décalée et dépasse un peu du côté ouvert
+  const H = p.H || p.D, Hi = q.H || q.D;
+  let grow = 0;
+  if (open !== 'none' && obj.type !== 'sphere') {
+    grow = 0.05; // dépasse un peu pour que l'ouverture soit nette
+    
+    // cavité de hauteur Hi qui va du fond (z0 + t) au-delà du dessus
+    const bottom = open === 'top' ? -H / 2 + t : -H / 2 - grow;
+    const top = open === 'top' ? H / 2 + grow : H / 2 - t;
+    const cav = make({ ...q, H: top - bottom });
+    shiftZ(cav, (top + bottom) / 2);
+    return finishShell(poly, cav);
+  }
+  return finishShell(poly, inner);
+}
+function shiftZ(poly, dz) { for (let i = 2; i < poly.pos.length; i += 3) poly.pos[i] += dz; }
+function finishShell(poly, cavity) {
+  const r = toPoly(subtract(fromPoly(poly), fromPoly(cavity)));
+  if (!r.sizes.length) throw new Error('Coque vide.');
+  return r;
+}
+
 // --- Rotation et mise en place ----------------------------------------
 export function rotMatrix([rx, ry, rz]) {
   const d = Math.PI / 180;
@@ -664,6 +887,7 @@ export function buildShape(obj, jeu, meshes) {
     case 'prism': poly = makePrism(p, f); break;
     case 'screw': poly = makeScrew(p, f, p.j || 0); break;
     case 'thread': poly = makeThread(p, f, obj.mode); break;
+    case 'sketch': poly = fixSolid(makeSketch(p, f)); break;
     case 'mesh': {
       const base = meshes.get(obj.meshId);
       if (!base) throw new Error('Fichier de la forme introuvable.');
@@ -671,6 +895,11 @@ export function buildShape(obj, jeu, meshes) {
       break;
     }
     default: throw new Error(`Forme inconnue : ${obj.type}`);
+  }
+  if (obj.edges && obj.edges.k && obj.edges.k.length) poly = applyEdges(obj, p, poly);
+  if (obj.shell && obj.shell.t > 0 && shellOK(obj)) {
+    const mk = { box: makeBox, cyl: makeCyl, cone: (q) => makeCone(q), sphere: (q) => makeSphere(q), prism: makePrism }[obj.type];
+    poly = applyShell(obj, p, f, poly, (q) => mk(q, f));
   }
 
   // 1) Rotation autour du centre de la forme
@@ -719,6 +948,7 @@ export function nominalSize(obj) {
   switch (obj.type) {
     case 'box': case 'mesh': case 'plate': return [p.L, p.l, p.H];
     case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold); return [t.width, t.height, p.H]; }
+    case 'sketch': { const f = { ...defaultFields('sketch'), ...(obj.f || {}) }; const xs = (f.pts || []).map((q) => q[0]), ys = (f.pts || []).map((q) => q[1]); const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys); if (f.op === 'revolve') { const d = 2 * Math.max(...xs); return [d, d, h]; } return [w, h, p.H]; }
     case 'cyl': case 'sphere': case 'thread': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
     case 'prism': { const f = { ...defaultFields('prism'), ...(obj.f || {}) }; const d = 2 * prismRadius(p.S, +f.n, f.meas); return [d, d, p.H]; }

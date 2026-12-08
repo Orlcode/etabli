@@ -17,17 +17,18 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { SHAPES, SCREWS, THREAD_SIZES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
+import { SHAPES, SCREWS, THREAD_SIZES, EDGE_LIST, shellOK, checkSketch, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
 import { convexHull } from './hull.js';
+import { cutPiece } from './cut.js';
 import { fromPoly, toPoly, intersect } from './csg.js';
 import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.7.2';
+export const VERSION = '0.8.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -181,7 +182,7 @@ async function renderList() {
 
 function blankProject(name) {
   const now = Date.now();
-  return { id: uid(), version: 3, name, created: now, updated: now, jeu: 0.2, objects: [] };
+  return { id: uid(), version: 3, name, created: now, updated: now, jeu: state.settings?.jeu ?? 0.2, objects: [] };
 }
 
 async function newProject() {
@@ -286,14 +287,15 @@ async function migrateV1(old) {
 //  ATELIER : création des formes
 // =====================================================================
 function makeObject(kind, project) {
-  const type = kind === 'hole' ? 'cyl' : kind === 'tap' ? 'thread' : kind;
+  const type = kind === 'hole' ? 'cyl' : kind === 'tap' ? 'thread' : kind === 'revolve' ? 'sketch' : kind;
   const through = kind === 'hole' || kind === 'screw' || kind === 'tap'; // trous : traversent la pièce
   const def = SHAPES[type];
   const p = Object.fromEntries(def.params.map(([k, , v]) => [k, v]));
-  const label = kind === 'hole' ? 'Trou' : kind === 'tap' ? 'Taraudage' : def.label;
+  const label = kind === 'hole' ? 'Trou' : kind === 'tap' ? 'Taraudage' : kind === 'revolve' ? 'Révolution' : def.label;
   const count = project.objects.filter((o) => o.name.startsWith(label)).length + 1;
   const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', part: 0, p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
   if (def.fields) obj.f = defaultFields(type);
+  if (kind === 'revolve') obj.f = { op: 'revolve', pts: SKETCH_PRESETS.revolve[0][1].map((q) => q.slice()) };
   if (through) {
     obj.mode = 'sub';
     // Un trou traverse toute la pièce par défaut (centré sur sa hauteur)
@@ -321,6 +323,8 @@ function openEditor(project, selectId) {
   state.resultBox = null;
   $('#library').hidden = true;
   $('#editor').hidden = false;
+  $('#cut-at').value = '';
+  state.cutPreview = false;
   $('#project-name').value = project.name;
   $('#export-name').value = project.name;
   $('#jeu-input').value = fmt(project.jeu);
@@ -335,7 +339,7 @@ function openEditor(project, selectId) {
 // Une modification = on garde l'état d'avant (pour « Annuler »)
 function change(fn, { rebuildForm = true } = {}) {
   const p = state.project;
-  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars });
+  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants });
   // On note où est le dessous de chaque forme qui ajoute…
   const bottoms = new Map();
   for (const o of p.objects) if (o.mode === 'add') { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
@@ -353,7 +357,7 @@ function change(fn, { rebuildForm = true } = {}) {
       if (Math.abs(nb - b[1]) > 1e-6) { o.pos[2] = round2(o.pos[2] + b[1] - nb); }
     } catch { /* ignorée */ }
   }
-  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars });
+  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants });
   if (before === after) { if (rebuildForm) renderDims(); return; }
   state.undo.push(before);
   if (state.undo.length > 100) state.undo.shift();
@@ -364,12 +368,13 @@ function change(fn, { rebuildForm = true } = {}) {
 function undoRedo(from, to) {
   const p = state.project;
   if (!from.length) return;
-  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars }));
+  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants }));
   const snap = JSON.parse(from.pop());
   p.objects = snap.objects;
   p.jeu = snap.jeu;
   p.template = snap.template;
   p.vars = snap.vars;
+  p.variants = snap.variants;
   $('#jeu-input').value = fmt(p.jeu);
   if (!p.objects.some((o) => o.id === state.selected)) state.selected = null;
   refreshAll();
@@ -402,10 +407,10 @@ function select(id, goToDims = false) {
 // mir : symétries à appliquer à cette copie, [[axe, position du plan], …]
 function shapeOf(obj, cacheId = obj.id, mir = null) {
   const clip = obj.clip && obj.mode === 'add';
-  let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0, mir]);
+  let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.shell, obj.edges, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0, mir]);
   // Une forme « rognée » dépend aussi des autres formes : leur état fait partie de la clé
   const others = clip ? state.project.objects.filter((o) => o.mode === 'add' && !o.clip && o.id !== obj.id) : [];
-  if (clip) key += JSON.stringify(others.map((o) => [o.id, o.p, o.f, o.pos, o.rot, o.rep, o.sym, o.meshId]));
+  if (clip) key += JSON.stringify(others.map((o) => [o.id, o.p, o.f, o.shell, o.edges, o.pos, o.rot, o.rep, o.sym, o.meshId]));
   const c = state.cache.get(cacheId);
   if (c && c.key === key) return c;
   let poly = buildShape(obj, state.project.jeu, state.meshes);
@@ -658,6 +663,287 @@ async function mergeShapes(mainId) {
     toast(`${objs.length} formes fusionnées en « ${block.name} ». ↶ pour annuler.`);
   } catch (e) {
     toast(`Fusion impossible : ${e.message}`, true);
+  } finally {
+    busy();
+  }
+}
+
+// =====================================================================
+//  ESQUISSE 2D (v0.8) : dessiner un contour, l'extruder ou le faire tourner
+// =====================================================================
+const circlePts = (r, n = 32) => Array.from({ length: n }, (_, i) => [round2(r * Math.cos((i / n) * 2 * Math.PI)), round2(r * Math.sin((i / n) * 2 * Math.PI))]);
+const SKETCH_PRESETS = {
+  extrude: [
+    ['Rectangle', [[-20, -10], [20, -10], [20, 10], [-20, 10]]],
+    ['Cercle', circlePts(15)],
+    ['Triangle', [[-15, -10], [15, -10], [0, 16]]],
+    ['Hexagone', circlePts(15, 6)],
+    ['Étoile', Array.from({ length: 10 }, (_, i) => { const r = i % 2 ? 7 : 16, a = Math.PI / 2 + (i / 10) * 2 * Math.PI; return [round2(r * Math.cos(a)), round2(r * Math.sin(a))]; })],
+    ['Forme en L', [[0, 0], [30, 0], [30, 10], [10, 10], [10, 30], [0, 30]]],
+    ['Forme en T', [[-20, 0], [20, 0], [20, 10], [5, 10], [5, 30], [-5, 30], [-5, 10], [-20, 10]]],
+  ],
+  revolve: [
+    ['Vase', [[0, 0], [15, 0], [18, 10], [12, 25], [14, 40], [0, 40]]],
+    ['Cône', [[0, 0], [15, 0], [0, 25]]],
+    ['Bobine', [[0, 0], [20, 0], [20, 3], [8, 3], [8, 22], [20, 22], [20, 25], [0, 25]]],
+    ['Coupe', [[0, 0], [10, 0], [10, 3], [25, 25], [22, 25], [7, 5], [0, 5]]],
+    ['Anneau', [[10, 0], [16, 0], [16, 6], [10, 6]]],
+    ['Perle', [[0, -12], ...circlePts(12, 24).filter(([x]) => x > 0.01).sort((a, b) => Math.atan2(a[1], a[0]) - Math.atan2(b[1], b[0])), [0, 12]]],
+  ],
+};
+
+function sketchSection(o) {
+  const f = { ...defaultFields('sketch'), ...(o.f || {}) };
+  const revolve = f.op === 'revolve';
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: revolve ? 'Profil à faire tourner' : 'Dessin du contour' }));
+  sec.append(el('p', { class: 'hint small', textContent: revolve
+    ? 'Dessine la moitié du profil, à droite de l\'axe (trait orange, X = 0). X = distance à l\'axe, Y = hauteur. Il tourne autour de l\'axe vertical (vase, bobine, bouton…).'
+    : 'Touche le dessin pour ajouter un point (sur un trait : il s\'insère), glisse un point pour le déplacer. Le contour se ferme tout seul. Il est ensuite extrudé (épaisseur ci-dessous).' }));
+  const W = 340, Hh = 260;
+  const canvas = el('canvas', { class: 'sketch-canvas', width: Math.round(W * (window.devicePixelRatio || 1)), height: Math.round(Hh * (window.devicePixelRatio || 1)), 'aria-label': 'Dessin de l\'esquisse' });
+  canvas.style.aspectRatio = `${W} / ${Hh}`;
+  const ctx = canvas.getContext('2d');
+  let pts = f.pts.map((q) => q.slice());
+  let sel = Math.min(state.sketchSel ?? 0, pts.length - 1);
+  const snap = state.sketchSnap ?? 1;
+  // Zone visible : tous les points + l'origine, avec de la marge
+  const view = (() => {
+    const xs = [...pts.map((q) => q[0]), 0], ys = [...pts.map((q) => q[1]), 0];
+    let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (revolve) { x0 = Math.min(x0, -(x1 - x0) * 0.1); }
+    const m = Math.max(x1 - x0, y1 - y0, 10) * 0.18;
+    x0 -= m; x1 += m; y0 -= m; y1 += m;
+    const scale = Math.min(W / (x1 - x0), Hh / (y1 - y0));
+    return { scale, ox: (W - (x1 - x0) * scale) / 2 - x0 * scale, oy: (Hh + (y1 - y0) * scale) / 2 + y0 * scale };
+  })();
+  const toS = ([x, y]) => [view.ox + x * view.scale, view.oy - y * view.scale];
+  const toW = (sx, sy) => [(sx - view.ox) / view.scale, (view.oy - sy) / view.scale];
+  const snapV = (v) => (snap > 0 ? Math.round(v / snap) * snap : Math.round(v * 100) / 100);
+  const css = () => getComputedStyle(document.documentElement);
+  function draw() {
+    const dpr = canvas.width / W;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, Hh);
+    ctx.fillStyle = '#16181b'; ctx.fillRect(0, 0, W, Hh);
+    // grille
+    const nice = [0.5, 1, 2, 5, 10, 20, 50, 100, 200];
+    const step = nice.find((n) => n * view.scale >= 24) || 500;
+    const [wx0, wy1] = toW(0, 0), [wx1, wy0] = toW(W, Hh);
+    ctx.lineWidth = 1; ctx.strokeStyle = '#2a2e34'; ctx.fillStyle = '#6c7480'; ctx.font = '10px sans-serif';
+    for (let x = Math.ceil(wx0 / step) * step; x <= wx1; x += step) { const [sx] = toS([x, 0]); ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, Hh); ctx.stroke(); ctx.fillText(String(round2(x)), sx + 2, Hh - 3); }
+    for (let y = Math.ceil(wy0 / step) * step; y <= wy1; y += step) { const [, sy] = toS([0, y]); ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke(); ctx.fillText(String(round2(y)), 3, sy - 2); }
+    // axes
+    const [ax, ay] = toS([0, 0]);
+    ctx.strokeStyle = revolve ? '#f28c33' : '#4a515b'; ctx.lineWidth = revolve ? 2 : 1; ctx.setLineDash(revolve ? [6, 4] : []);
+    ctx.beginPath(); ctx.moveTo(ax, 0); ctx.lineTo(ax, Hh); ctx.stroke();
+    ctx.setLineDash([]); ctx.strokeStyle = '#4a515b'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(0, ay); ctx.lineTo(W, ay); ctx.stroke();
+    // contour
+    if (pts.length >= 2) {
+      ctx.beginPath();
+      pts.forEach((q, i) => { const [sx, sy] = toS(q); if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy); });
+      ctx.closePath();
+      let valid = true; try { checkSketch(pts); } catch { valid = false; }
+      ctx.fillStyle = valid ? 'rgba(242,140,51,0.28)' : 'rgba(229,83,75,0.25)';
+      ctx.fill();
+      ctx.strokeStyle = valid ? '#f28c33' : '#e5534b'; ctx.lineWidth = 2; ctx.stroke();
+    }
+    pts.forEach((q, i) => {
+      const [sx, sy] = toS(q);
+      ctx.beginPath(); ctx.arc(sx, sy, i === sel ? 9 : 6, 0, Math.PI * 2);
+      ctx.fillStyle = i === sel ? '#fff' : '#ffd9b3'; ctx.fill();
+      ctx.strokeStyle = '#16181b'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = '#16181b'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      if (i === sel) ctx.fillText(String(i + 1), sx, sy + 0.5);
+      ctx.textAlign = 'start'; ctx.textBaseline = 'alphabetic';
+    });
+  }
+  const local = (e) => { const r = canvas.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * W, ((e.clientY - r.top) / r.height) * Hh]; };
+  function commit(next, keepSel) {
+    try { buildShape({ ...o, f: { ...f, pts: next } }, 0, state.meshes); }
+    catch (e) { toast(e.message, true); pts = f.pts.map((q) => q.slice()); draw(); return renderDims(); }
+    state.sketchSel = keepSel;
+    change((p) => { const t = find(p, o.id); t.f = { ...defaultFields('sketch'), ...(t.f || {}), pts: next.map((q) => [round2(q[0]), round2(q[1])]) }; });
+  }
+  let drag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const [sx, sy] = local(e);
+    // 1) un point proche ?
+    let best = -1, bd = 24;
+    pts.forEach((q, i) => { const [px, py] = toS(q); const d = Math.hypot(px - sx, py - sy); if (d < bd) { bd = d; best = i; } });
+    if (best < 0) {
+      // 2) un trait proche : on insère un point dessus ; sinon on ajoute à la fin
+      let bi = -1, bdist = 16, bp = null;
+      for (let i = 0; i < pts.length; i++) {
+        const A = toS(pts[i]), B = toS(pts[(i + 1) % pts.length]);
+        const dx = B[0] - A[0], dy = B[1] - A[1], l2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((sx - A[0]) * dx + (sy - A[1]) * dy) / l2));
+        const d = Math.hypot(A[0] + t * dx - sx, A[1] + t * dy - sy);
+        if (d < bdist) { bdist = d; bi = i; bp = [A[0] + t * dx, A[1] + t * dy]; }
+      }
+      const w = toW(...(bp || [sx, sy]));
+      const np = [snapV(w[0]), snapV(w[1])];
+      if (revolve && np[0] < 0) np[0] = 0;
+      if (bi >= 0) { pts.splice(bi + 1, 0, np); best = bi + 1; } else { pts.push(np); best = pts.length - 1; }
+      drag = { i: best, moved: true };
+    } else drag = { i: best, moved: false };
+    sel = best;
+    draw();
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const [sx, sy] = local(e);
+    const w = toW(sx, sy);
+    let x = snapV(w[0]), y = snapV(w[1]);
+    if (revolve && x < 0) x = 0;
+    if (x !== pts[drag.i][0] || y !== pts[drag.i][1]) { pts[drag.i] = [x, y]; drag.moved = true; draw(); }
+  });
+  const end = () => { if (!drag) return; const d = drag; drag = null; if (d.moved) commit(pts, d.i); else { state.sketchSel = d.i; renderDims(); } };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', () => { drag = null; pts = f.pts.map((q) => q.slice()); draw(); });
+  sec.append(canvas);
+  draw();
+
+  // Point choisi : X / Y précis, précédent / suivant, supprimer
+  const q = pts[sel];
+  const nav = el('div', { class: 'btn-row' },
+    el('button', { textContent: '◀ Point précédent', onclick: () => { state.sketchSel = (sel + pts.length - 1) % pts.length; renderDims(); } }),
+    el('button', { textContent: 'Point suivant ▶', onclick: () => { state.sketchSel = (sel + 1) % pts.length; renderDims(); } }));
+  sec.append(el('p', { class: 'hint small', textContent: `Point ${sel + 1} sur ${pts.length}` }), nav);
+  const setCoord = (axis) => (v) => { if (revolve && axis === 0 && v < 0) return toast('Révolution : X doit rester ≥ 0.', true); const next = pts.map((r) => r.slice()); next[sel][axis] = v; commit(next, sel); };
+  sec.append(numRow('X' + (revolve ? ' (distance à l\'axe)' : ''), q[0], 'mm', 1, setCoord(0)), numRow('Y' + (revolve ? ' (hauteur)' : ''), q[1], 'mm', 1, setCoord(1)));
+  sec.append(el('div', { class: 'btn-row' },
+    el('button', { class: 'danger', textContent: '🗑 Supprimer ce point', onclick: () => { if (pts.length <= 3) return toast('Il faut au moins 3 points.', true); const next = pts.filter((_, i) => i !== sel); commit(next, Math.max(0, sel - 1)); } }),
+    el('button', { textContent: 'Centrer le dessin', onclick: () => {
+      const xs = pts.map((r) => r[0]), ys = pts.map((r) => r[1]);
+      const cx = revolve ? 0 : (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+      commit(pts.map(([x, y]) => [round2(x - cx), round2(y - (revolve ? Math.min(...ys) : cy))]), sel);
+    } })));
+  sec.append(fieldRow('Aimant (les points se calent sur la grille)', 'select', String(snap), [['0', 'Libre (0,01 mm)'], ['0.5', '0,5 mm'], ['1', '1 mm'], ['2', '2 mm'], ['5', '5 mm']], (v) => { state.sketchSnap = +v; renderDims(); }));
+  // Formes toutes prêtes
+  sec.append(el('h4', { textContent: revolve ? 'Profils prêts' : 'Formes prêtes' }));
+  const row = el('div', { class: 'thread-sizes' });
+  for (const [name, preset] of SKETCH_PRESETS[revolve ? 'revolve' : 'extrude']) {
+    row.append(el('button', { class: 'mini', textContent: name, onclick: () => commit(preset.map((r) => r.slice()), 0) }));
+  }
+  sec.append(row);
+  sec.append(el('p', { class: 'hint small', textContent: 'Le jeu de la pièce n\'est pas ajouté aux esquisses : si tu creuses avec une esquisse, agrandis le dessin toi-même de 0,2 mm.' }));
+  return sec;
+}
+
+// =====================================================================
+//  ARÊTES CHOISIES (v0.8) : chanfrein ou congé sur les arêtes qu'on touche (pavé)
+// =====================================================================
+function edgesSection(o) {
+  const ed = o.edges || { k: [], s: 2, kind: 'chamfer' };
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Arêtes choisies (chanfrein / congé)' }));
+  const blocked = (o.p.r || 0) > 0 || (o.p.c || 0) > 0 || (o.p.cb || 0) > 0;
+  const apply = (next) => {
+    const cand = { ...o, edges: next };
+    if (next.k.length) { try { buildShape(cand, 0, state.meshes); } catch (e) { toast(e.message, true); return renderDims(); } }
+    change((p) => { const t = find(p, o.id); if (next.k.length) t.edges = next; else delete t.edges; });
+  };
+  if (blocked) {
+    sec.append(el('p', { class: 'hint small', textContent: 'Pour choisir des arêtes une par une, mets d\'abord « Arrondi des angles » et les bords du dessus / dessous à 0 (ou garde-les et n\'utilise pas cette section).' }));
+    if (!ed.k.length) return sec;
+  }
+  sec.append(fieldRow('Type', 'select', ed.kind || 'chamfer', [['chamfer', 'Chanfrein (biseau)'], ['fillet', 'Congé (arrondi)']], (v) => apply({ ...ed, kind: v })));
+  sec.append(numRow('Taille', ed.s || 2, 'mm', 0.5, (v) => (v > 0 && v < 1000 ? apply({ ...ed, s: round2(v) }) : toast('Taille invalide.', true))));
+  const toggle = (key) => () => apply({ ...ed, s: ed.s || 2, kind: ed.kind || 'chamfer', k: ed.k.includes(key) ? ed.k.filter((x) => x !== key) : [...ed.k, key] });
+  const group = (title, from) => {
+    const row = el('div', { class: 'edge-row' }, el('b', { textContent: title }));
+    for (const [key, label] of EDGE_LIST.slice(from, from + 4)) {
+      row.append(el('button', { class: `edge-btn${ed.k.includes(key) ? ' on' : ''}`, textContent: label.split(' · ')[1], 'aria-pressed': ed.k.includes(key), onclick: toggle(key) }));
+    }
+    return row;
+  };
+  sec.append(group('Dessus', 0), group('Dessous', 4), group('Verticales', 8));
+  sec.append(el('div', { class: 'btn-row' },
+    el('button', { textContent: 'Tout cocher', onclick: () => apply({ ...ed, s: ed.s || 2, kind: ed.kind || 'chamfer', k: EDGE_LIST.map(([k]) => k) }) }),
+    el('button', { textContent: 'Aucune', onclick: () => apply({ ...ed, k: [] }) })));
+  sec.append(el('p', { class: 'hint small', textContent: 'Touche les arêtes à traiter. « Avant » = côté Y−, « arrière » = côté Y+, « gauche » = X−, « droite » = X+. Le chanfrein est un biseau à 45°, le congé un arrondi. Si la taille est trop grande, elle est refusée.' }));
+  return sec;
+}
+
+// =====================================================================
+//  COQUE CREUSE (v0.8) : vider une forme de base avec une épaisseur de paroi
+// =====================================================================
+function shellSection(o) {
+  const sh = o.shell || { t: 0, open: 'none' };
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Coque creuse' }));
+  const apply = (t, open) => {
+    const cand = { ...o, shell: { t, open } };
+    if (t > 0) { try { buildShape(cand, 0, state.meshes); } catch (e) { toast(e.message, true); return renderDims(); } }
+    change((p) => { const x = find(p, o.id); if (t > 0) x.shell = { t, open }; else delete x.shell; });
+  };
+  sec.append(numRow('Épaisseur de paroi (0 = pleine)', sh.t || 0, 'mm', 0.4, (v) => (v < 0 || v > 500 ? toast('Épaisseur invalide.', true) : apply(round2(v), sh.open || 'none'))));
+  if (o.type !== 'sphere') {
+    sec.append(fieldRow('Ouverture', 'select', sh.open || 'none', [['none', 'Fermée (cavité fermée)'], ['top', 'Ouverte dessus (boîte, pot)'], ['bottom', 'Ouverte dessous (cloche)']], (v) => (sh.t > 0 ? apply(sh.t, v) : toast('Choisis d\'abord une épaisseur de paroi.', true))));
+  }
+  sec.append(el('p', { class: 'hint small', textContent: `Vide la forme : la paroi garde l'épaisseur choisie (ex. 1,6 mm = 4 passes de buse 0,4). Une cavité fermée emprisonne de l'air : la plupart des trancheurs l'impriment sans souci, mais mieux vaut ouvrir un côté pour pouvoir vider la résine ou la poudre. Disponible pour pavé, cylindre plein, cône, sphère et prisme ; sur un cône la paroi est mesurée à l'horizontale.` }));
+  return sec;
+}
+
+// =====================================================================
+//  DÉCOUPE EN DEUX (v0.8) : voir cut.js
+// =====================================================================
+function cutOptions() {
+  const axis = +$('#cut-axis').value;
+  const num = (id) => parseNum($(id).value);
+  const at = num('#cut-at'), D = num('#cut-d'), depth = num('#cut-depth');
+  if (!Number.isFinite(at)) throw new Error('Position de la coupe invalide.');
+  if (!(D >= 1 && D <= 50)) throw new Error('Ø des plots : entre 1 et 50 mm.');
+  if (!(depth >= 1 && depth <= 100)) throw new Error('Longueur des plots : entre 1 et 100 mm.');
+  return { axis, at, pins: +$('#cut-pins').value, D, depth, jeu: state.project.jeu, flat: $('#cut-flat').checked };
+}
+
+// Position de coupe proposée : le milieu de la pièce sur l'axe choisi
+function cutDefaultAt() {
+  const b = state.resultBox;
+  if (!b) return;
+  const a = +$('#cut-axis').value;
+  $('#cut-at').value = fmt((b.min[a] + b.max[a]) / 2);
+}
+
+async function doCut(kind) {
+  if (!state.result.length) return toast('La pièce est vide : rien à couper.', true);
+  let opts;
+  try { opts = cutOptions(); } catch (e) { return toast(e.message, true); }
+  busy('Découpe en cours…');
+  await nextFrame();
+  try {
+    const r = cutPiece(state.parts.map((p) => ({ part: p.part, tris: p.tris })), opts);
+    $('#cut-info').textContent = `${r.pins} plot${r.pins > 1 ? 's' : ''} posé${r.pins > 1 ? 's' : ''}. ${r.warnings.join(' ')}`;
+    if (kind === 'preview') {
+      const meshes = r.halves.flatMap((h) => h.parts.map((p) => ({ tris: p.tris, color: partColor(p.part) })));
+      const all = new Float32Array(meshes.reduce((s, m) => s + m.tris.length, 0));
+      let o = 0;
+      for (const m of meshes) { all.set(m.tris, o); o += m.tris.length; }
+      viewer.setMeshes(meshes, bounds(all));
+      viewer.frame();
+      state.cutPreview = true;
+      $('#overlay-warn').hidden = false;
+      $('#overlay-warn').textContent = 'Aperçu de la découpe';
+      toast('Aperçu de la découpe. Change d\'onglet pour revenir à la pièce.');
+      return;
+    }
+    const name = safeFileName($('#export-name').value || state.project.name);
+    let blob;
+    if (kind === 'stl') {
+      const tris = r.halves.flatMap((h) => h.parts.map((p) => p.tris));
+      const all = new Float32Array(tris.reduce((s, t) => s + t.length, 0));
+      let o = 0;
+      for (const t of tris) { all.set(t, o); o += t.length; }
+      blob = writeSTL(all, name);
+    } else {
+      blob = write3MF(r.halves.flatMap((h) => h.parts.map((p) => ({ name: `${h.name} · ${partName(p.part)}`, tris: p.tris, color: partHex(p.part) }))), name);
+    }
+    download(blob, `${name}-decoupe.${kind}`);
+    toast(`${name}-decoupe.${kind} enregistré dans Téléchargements.${r.warnings.length ? ` ${r.warnings[0]}` : ''}`);
+  } catch (e) {
+    toast(`Découpe impossible : ${e.message}`, true);
   } finally {
     busy();
   }
@@ -942,6 +1228,7 @@ function describe(o) {
     case 'plate': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}${p.fw > 0 ? ' · cadre' : ''}${p.wave > 0 ? ' · vagues' : ''}`;
     case 'prism': { const f = { ...defaultFields('prism'), ...(o.f || {}) }; return `${f.n} côtés · ${fmt(p.S)} ${f.meas === 'corners' ? 'sur angles' : 'sur plats'} × ${fmt(p.H)}${p.Di > 0 ? ` · trou Ø${fmt(p.Di)}` : ''}`; }
     case 'screw': { const f = { ...defaultFields('screw'), ...(o.f || {}) }; return `${f.size} ${SCREW_KINDS[f.kind] || ''} · prof. ${fmt(p.H)}`; }
+    case 'sketch': { const f = { ...defaultFields('sketch'), ...(o.f || {}) }; return f.op === 'revolve' ? `révolution ${fmt(p.A)}° · ${f.pts.length} points` : `extrusion ${fmt(p.H)} mm · ${f.pts.length} points`; }
     case 'thread': { const f = { ...defaultFields('thread'), ...(o.f || {}) }; return `${threadName(p)} × ${fmt(p.H)}${f.prof === 'trap' ? ' · trapèze' : ''}${+f.starts > 1 ? ` · ${f.starts} filets` : ''}${f.hand === 'left' ? ' · à gauche' : ''}${p.Di > 0 && o.mode !== 'sub' ? ` · creux Ø${fmt(p.Di)}` : ''}`; }
     default: return '';
   }
@@ -961,10 +1248,12 @@ function renderObjList() {
     // Une forme « creuse » placée avant toute forme « ajoute » n'a rien à creuser
     const useless = o.mode === 'sub' && !seenAdd;
     if (o.mode === 'add') seenAdd = true;
+    const arete = o.edges && o.edges.k && o.edges.k.length ? ` · ${o.edges.kind === 'fillet' ? 'congés' : 'chanfreins'} ×${o.edges.k.length}` : '';
+    const coque = o.shell && o.shell.t > 0 ? ` · coque ${fmt(o.shell.t)}` : '';
     const copies = (o.rep && o.rep.type !== 'none') || (o.sym && Object.keys(o.sym).length) ? ` · ×${expand(o).length}` : '';
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
       el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' }),
-      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + copies + (o.group ? ` · ▣ ${o.group}` : '') })),
+      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + arete + coque + copies + (o.group ? ` · ▣ ${o.group}` : '') })),
       el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : MODE_LABEL[o.mode] }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
     if (sel) {
@@ -1064,14 +1353,23 @@ function renderDims() {
   if (def.fields) {
     const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Réglages' }));
     for (const [k, label, kind, , options] of def.fields) {
+      if (kind === 'sketch') continue; // le dessin a son propre éditeur
       const cur = { ...defaultFields(o.type), ...(o.f || {}) }; // les anciennes formes n'ont pas tous les réglages
-      sec.append(fieldRow(label, kind, cur[k], options, (v) => change((p) => { const t = find(p, o.id); t.f = { ...defaultFields(t.type), ...(t.f || {}), [k]: v }; })));
+      sec.append(fieldRow(label, kind, cur[k], options, (v) => change((p) => {
+        const t = find(p, o.id);
+        t.f = { ...defaultFields(t.type), ...(t.f || {}), [k]: v };
+        if (t.type === 'sketch' && k === 'op' && v === 'revolve') { // le profil doit être à droite de l'axe
+          const mx = Math.min(...t.f.pts.map((q) => q[0]));
+          if (mx < 0) t.f.pts = t.f.pts.map(([x, y]) => [round2(x - mx), y]);
+        }
+      })));
     }
     form.append(sec);
   }
 
   if (o.type === 'screw') form.append(screwHint(o));
   if (o.type === 'thread') form.append(threadHint(o));
+  if (o.type === 'sketch') form.append(sketchSection(o));
 
   // Dimensions
   const dims = el('div', { class: 'section' }, el('h4', { textContent: 'Dimensions' }));
@@ -1079,6 +1377,7 @@ function renderDims() {
     if (o.type === 'cyl' && o.p.Di > 0 && (k === 'c' || k === 'cb')) continue; // pas de bords travaillés sur un tube
     if (o.type === 'screw' && k === 'Hh' && !['lame', 'ecrou'].includes(o.f?.kind)) continue; // seulement lamage et écrou
     if (o.type === 'thread' && k === 'Di' && o.mode === 'sub') continue; // un taraudage n'a pas de Ø intérieur
+    if (o.type === 'sketch' && ((k === 'H') === (o.f?.op === 'revolve'))) continue; // épaisseur = extrusion, angle = révolution
     const thr = o.type === 'thread';
     dims.append(objRow(o, `p.${k}`, label, thr && k === 'T' ? 'tours' : 'mm', thr && k === 'P' ? 0.25 : 1, (v) => setParam(o.id, k, v, `p.${k}`)));
   }
@@ -1095,6 +1394,8 @@ function renderDims() {
     dims.append(el('label', { class: 'check' }, cb, el('span', { textContent: `Ajouter le jeu (+${fmt(state.project.jeu)} mm au diamètre / à la largeur)` })));
   }
   form.append(dims);
+  if (o.type === 'box') form.append(edgesSection(o));
+  if (shellOK(o)) form.append(shellSection(o));
 
   // Position
   const pos = el('div', { class: 'section' }, el('h4', { textContent: 'Position' }));
@@ -1295,7 +1596,9 @@ function setParam(id, k, v, path) {
   const o = find(state.project, id);
   if (v < 0 || (v === 0 && !MIN_ZERO.has(k))) { toast('Cote invalide : elle doit être plus grande que 0.', true); return renderDims(); }
   if (v > 5000) { toast('Cote trop grande.', true); return renderDims(); }
+  if (k === 'A' && (v < 1 || v > 360)) { toast('Angle entre 1 et 360°.', true); return renderDims(); }
   if (k === 'Di' && v > 0 && v >= o.p.D) { toast('Le Ø intérieur doit être plus petit que le diamètre.', true); return renderDims(); }
+  if (o.type === 'sketch') { try { buildShape({ ...o, p: { ...o.p, [k]: v } }, 0, state.meshes); } catch (e) { toast(e.message, true); return renderDims(); } }
   if (o.type === 'thread') { // filetage impossible (pas trop grand…) : on refuse tout de suite, avec la raison
     try { buildShape({ ...o, p: { ...o.p, [k]: v } }, 0, state.meshes); } catch (e) { toast(e.message, true); return renderDims(); }
   }
@@ -1465,6 +1768,7 @@ function renderVars() {
       change((p) => {
         const old = p.vars[i].name;
         p.vars[i].name = n;
+        for (const va of p.variants || []) if (old in va.values) { va.values[n] = va.values[old]; delete va.values[old]; }
         for (const o of p.objects) if (o.ex) for (const k of Object.keys(o.ex)) o.ex[k] = renameInFormula(o.ex[k], old, n);
       });
     });
@@ -1483,6 +1787,43 @@ function renderVars() {
       p.vars.push({ name: `cote${n}`, value: 10 });
     }),
   }));
+  renderVariants(box);
+}
+
+// VARIANTES (v0.8) : des jeux de valeurs pour les cotes nommées (ex. « petit », « grand »)
+// project.variants = [{ name, values: { nomDeLaCote: valeur } }]
+function sameValues(vars, values) {
+  return vars.length > 0 && vars.every((v) => v.name in values && values[v.name] === v.value);
+}
+
+function renderVariants(box) {
+  const p = state.project, vars = p.vars || [];
+  const sec = el('div', { class: 'variants' }, el('h4', { textContent: 'Variantes' }));
+  if (!vars.length) {
+    sec.append(el('p', { class: 'hint small', textContent: 'Une variante = un jeu de valeurs pour les cotes nommées (ex. « petit » et « grand »). Ajoute d\'abord des cotes nommées ci-dessus, puis enregistre-les ici.' }));
+    return box.append(sec);
+  }
+  (p.variants || []).forEach((va, i) => {
+    const on = sameValues(vars, va.values);
+    const row = el('div', { class: 'variant-row' },
+      el('button', { class: `variant-btn${on ? ' on' : ''}`, textContent: `${on ? '✓ ' : ''}${va.name}`, onclick: () => change((pj) => {
+        for (const v of pj.vars) if (v.name in va.values) v.value = va.values[v.name];
+      }) }),
+      el('button', { class: 'mv', textContent: '↻', 'aria-label': 'Mettre à jour avec les valeurs actuelles', title: 'Mettre cette variante à jour avec les valeurs actuelles', onclick: () => { p.variants[i].values = Object.fromEntries(vars.map((v) => [v.name, v.value])); saveSoon(); renderVars(); toast(`Variante « ${va.name} » mise à jour.`); } }),
+      el('button', { class: 'mv', textContent: '🗑', 'aria-label': 'Supprimer la variante', onclick: () => { p.variants.splice(i, 1); saveSoon(); renderVars(); } }));
+    sec.append(row);
+  });
+  const input = el('input', { placeholder: 'Nom de la nouvelle variante', 'aria-label': 'Nom de la variante' });
+  sec.append(el('div', { class: 'variant-row' }, input, el('button', { class: 'mv', textContent: '＋', 'aria-label': 'Enregistrer la variante', onclick: () => {
+    const n = input.value.trim();
+    if (!n) return toast('Donne un nom à la variante (ex. « grand »).', true);
+    if ((p.variants || []).some((x) => x.name === n)) return toast('Ce nom existe déjà : touche ↻ pour mettre la variante à jour.', true);
+    p.variants = p.variants || [];
+    p.variants.push({ name: n, values: Object.fromEntries(vars.map((v) => [v.name, v.value])) });
+    saveSoon(); renderVars();
+  } })));
+  sec.append(el('p', { class: 'hint small', textContent: 'Touche une variante pour appliquer ses valeurs à la pièce (↶ annule). ↻ la remplace par les valeurs actuelles.' }));
+  box.append(sec);
 }
 
 // Supprimer une cote nommée. Si des formules l'utilisent, on prévient :
@@ -1517,7 +1858,7 @@ function dragStart(x, y) {
   const hit = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
   state.drag = {
     id: o.id, z: hit[2], off: [o.pos[0] - hit[0], o.pos[1] - hit[1]], moved: false,
-    before: JSON.stringify({ objects: state.project.objects, jeu: state.project.jeu, template: state.project.template, vars: state.project.vars }),
+    before: JSON.stringify({ objects: state.project.objects, jeu: state.project.jeu, template: state.project.template, vars: state.project.vars, variants: state.project.variants }),
   };
   return true;
 }
@@ -1747,7 +2088,15 @@ async function exportAs(kind) {
   }
 }
 
+function leaveCutPreview() {
+  if (!state.cutPreview) return;
+  state.cutPreview = false;
+  scheduleCompute(); // recalcule et réaffiche la pièce (et rétablit l'alerte du plateau)
+}
+
 function selectTab(name) {
+  if (name !== 'export') leaveCutPreview();
+  if (name === 'export' && state.resultBox && !$('#cut-at').value) cutDefaultAt();
   for (const t of $$('.tab')) t.classList.toggle('active', t.dataset.tab === name);
   for (const p of $$('.panel')) p.hidden = p.id !== `panel-${name}`;
 }
@@ -1846,6 +2195,27 @@ function bindUI() {
   $$('.tab').forEach((t) => t.addEventListener('click', () => { if (state.settings.folded) { state.settings.folded = false; db.saveSettings(state.settings); applyLayout(); } }));
   $('#export-stl').addEventListener('click', () => exportAs('stl'));
   $('#export-3mf').addEventListener('click', () => exportAs('3mf'));
+  $('#cut-axis').addEventListener('change', cutDefaultAt);
+  $('#cut-preview').addEventListener('click', () => doCut('preview'));
+  $('#cut-stl').addEventListener('click', () => doCut('stl'));
+  $('#cut-3mf').addEventListener('click', () => doCut('3mf'));
+
+  // Réglages : tolérance d'impression par défaut (nouvelles pièces)
+  const jd = $('#jeu-default');
+  jd.value = fmt(state.settings.jeu ?? 0.2);
+  jd.addEventListener('change', () => {
+    const v = parseNum(jd.value);
+    if (v >= 0 && v <= 5) { state.settings.jeu = round2(v); db.saveSettings(state.settings); }
+    jd.value = fmt(state.settings.jeu ?? 0.2);
+  });
+  // Boutons de jeu usuels dans l'éditeur
+  for (const [label, v] of [['Serré 0,1', 0.1], ['Normal 0,2', 0.2], ['Large 0,3', 0.3], ['Très large 0,4', 0.4]]) {
+    $('#jeu-presets').append(el('button', { class: 'mini', textContent: label, onclick: () => setJeu(v) }));
+  }
+  $('#jeu-presets').append(el('button', { class: 'mini', textContent: '★ Jeu par défaut', title: 'Utiliser ce jeu pour les nouvelles pièces', onclick: () => {
+    state.settings.jeu = state.project.jeu; db.saveSettings(state.settings); jd.value = fmt(state.settings.jeu);
+    toast(`Jeu par défaut : ${fmt(state.settings.jeu)} mm pour les nouvelles pièces.`);
+  } }));
 
   // Réglages : taille du plateau
   ['#plate-x', '#plate-y', '#plate-z'].map((s) => $(s)).forEach((inp, i) => {

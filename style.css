@@ -271,3 +271,21 @@ input.formula { color: #ffd54a; font-size: 13px; }
 .mini-field input { width: 100%; min-height: 38px; text-align: right; }
 button.danger { color: var(--danger); }
 #dims-form input[list] { width: 100%; }
+
+.variants { margin-top: 14px; }
+.variant-row { display: flex; gap: 6px; margin: 6px 0; align-items: center; }
+.variant-row input { flex: 1; min-height: 40px; }
+.variant-btn { flex: 1; min-height: 40px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--text); font-weight: 600; text-align: left; padding: 0 12px; }
+.variant-btn.on { border-color: var(--accent); color: var(--accent); }
+
+.jeu-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.jeu-presets button { min-height: 38px; padding: 0 10px; font-size: 13px; font-weight: 600; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+
+.edge-row { display: grid; grid-template-columns: 78px 1fr 1fr 1fr 1fr; gap: 5px; margin: 6px 0; align-items: center; }
+.edge-row b { font-size: 13px; color: var(--muted); }
+.edge-btn { min-height: 38px; padding: 0 2px; font-size: 12px; font-weight: 600; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.edge-btn.on { border-color: var(--accent); color: var(--accent); background: var(--panel); }
+
+.cut-box { margin-top: 18px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+.sketch-canvas { width: 100%; display: block; border: 1px solid var(--line); border-radius: var(--radius); touch-action: none; background: #16181b; margin: 8px 0; }

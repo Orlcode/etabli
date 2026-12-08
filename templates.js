@@ -160,6 +160,157 @@ TEMPLATES.boite = {
   },
 };
 
+
+// ----------------------------------------------------------------------
+//  Bibliothèque de pièces (v0.8) : charnière, clip à câble, boîtier à vis, support
+// ----------------------------------------------------------------------
+TEMPLATES.charniere = {
+  label: 'Charnière',
+  icon: '🚪',
+  desc: 'Charnière à axe, imprimée à plat, d\'un seul tenant : les deux ailes pivotent après impression (jeu réglable). Fixe-la avec des vis.',
+  params: [
+    { k: 'Wy', label: 'Longueur de la charnière', def: 40, step: 5, help: 'Le long de l\'axe.' },
+    { k: 'Lf', label: 'Largeur de chaque aile', def: 25, step: 5, help: 'De l\'axe au bord de l\'aile.' },
+    { k: 'T', label: 'Épaisseur des ailes', def: 3, step: 0.5, help: 'Pas plus que le Ø des anneaux.' },
+    { k: 'n', label: 'Nombre d\'anneaux (impair)', def: 5, step: 2, unit: '', help: '3, 5, 7 ou 9.' },
+    { k: 'D', label: 'Ø des anneaux', def: 8, step: 1 },
+    { k: 'P', label: 'Ø de l\'axe', def: 3, step: 0.5 },
+    { k: 'fit', label: 'Jeu de pivot', def: 0.3, step: 0.05, help: 'Espace autour de l\'axe et entre les anneaux. Trop petit : la charnière reste soudée ; trop grand : elle bat.' },
+    { k: 'holes', label: 'Ø des trous de vis (0 = aucun)', def: 3.4, step: 0.2 },
+    { k: 'nh', label: 'Trous de vis par aile (1 ou 2)', def: 2, step: 1, unit: '' },
+    { k: 'c1', label: 'Couleur aile 1 et axe', kind: 'color', def: 0 },
+    { k: 'c2', label: 'Couleur aile 2', kind: 'color', def: 4 },
+  ],
+  build(v) {
+    const n = Math.max(3, Math.min(9, Math.round(v.n) | 1)); // impair : les deux extrémités sont à l'aile 1
+    const fit = v.fit, D = v.D, T = Math.min(v.T, D), Wy = v.Wy;
+    const seg = r2((Wy - (n - 1) * fit) / n);
+    const yi = (i) => r2(-Wy / 2 + seg / 2 + i * (seg + fit));
+    const gx = D / 2 + fit; // écart entre l'axe et le bord des plaques
+    const Lf = Math.max(v.Lf, gx + 4);
+    const out = [];
+    for (const side of [-1, 1]) {
+      const part = side < 0 ? v.c1 : v.c2, nm = side < 0 ? 'aile 1' : 'aile 2';
+      out.push({ key: `plaque${side}`, type: 'box', name: `Plaque ${nm}`, mode: 'add', part, p: { L: r2(Lf - gx), l: Wy, H: T, r: 0 }, pos: [r2(side * (Lf + gx) / 2), 0, T / 2] });
+    }
+    for (let i = 0; i < n; i++) {
+      const side = i % 2 === 0 ? -1 : 1; // anneaux pairs : aile 1 (gauche), impairs : aile 2
+      const part = side < 0 ? v.c1 : v.c2;
+      out.push({ key: `anneau${i}`, type: 'cyl', name: `Anneau ${i + 1}`, mode: 'add', part, p: { D, H: seg, Di: 0 }, rot: [90, 0, 0], pos: [0, yi(i), D / 2] });
+      out.push({ key: `pont${i}`, type: 'box', name: `Pont ${i + 1}`, mode: 'add', part, p: { L: r2(gx + 0.2), l: seg, H: T, r: 0 }, pos: [r2(side * (gx + 0.2) / 2), yi(i), T / 2] });
+      if (side > 0) out.push({ key: `logement${i}`, type: 'cyl', name: `Logement d'axe ${i + 1}`, mode: 'sub', part: 0, useJeu: false, p: { D: r2(v.P + 2 * fit), H: r2(seg + 0.1), Di: 0 }, rot: [90, 0, 0], pos: [0, yi(i), D / 2] });
+    }
+    out.push({ key: 'axe', type: 'cyl', name: 'Axe', mode: 'add', part: v.c1, p: { D: v.P, H: r2(Wy - 0.4), Di: 0 }, rot: [90, 0, 0], pos: [0, 0, D / 2] });
+    if (v.holes > 0) {
+      const ys = v.nh >= 2 ? [-Wy / 4, Wy / 4] : [0];
+      for (const side of [-1, 1]) for (const y of ys) {
+        out.push({ key: `vis${side}_${y}`, type: 'cyl', name: 'Trou de vis', mode: 'sub', part: 0, useJeu: false, p: { D: v.holes, H: T + 2, Di: 0 }, pos: [r2(side * (Lf + gx) / 2), r2(y), T / 2] });
+      }
+    }
+    return out;
+  },
+};
+
+TEMPLATES.clip = {
+  label: 'Clip à câble',
+  icon: '📎',
+  desc: 'Anneau ouvert qui retient un câble ou un tube, sur une base à visser (ou à coller).',
+  params: [
+    { k: 'dc', label: 'Ø du câble', def: 8, step: 0.5, help: 'Mesure-le avec un pied à coulisse. L\'intérieur du clip fait ce diamètre.' },
+    { k: 'wall', label: 'Épaisseur de l\'anneau', def: 2, step: 0.4 },
+    { k: 'W', label: 'Largeur du clip', def: 12, step: 1, help: 'Le long du câble.' },
+    { k: 'open', label: 'Ouverture (% du Ø du câble)', def: 75, step: 5, help: 'Plus petit = le câble est mieux retenu mais plus dur à enfoncer.' },
+    { k: 'baseT', label: 'Épaisseur de la base', def: 3, step: 0.5 },
+    { k: 'ear', label: 'Largeur de chaque oreille', def: 10, step: 1, help: 'La partie plate de chaque côté, pour la vis.' },
+    { k: 'holes', label: 'Ø des trous de vis (0 = aucun)', def: 3.4, step: 0.2 },
+    { k: 'c', label: 'Couleur', kind: 'color', def: 0 },
+  ],
+  build(v) {
+    const R = v.dc / 2 + v.wall, baseL = r2(2 * R + 2 * v.ear);
+    const cz = r2(v.baseT + R - v.wall / 2); // l'anneau s'enfonce un peu dans la base
+    const wOpen = r2(Math.min(v.dc * v.open / 100, v.dc - 0.5));
+    const out = [
+      { key: 'base', type: 'box', name: 'Base', mode: 'add', part: v.c, p: { L: baseL, l: v.W, H: v.baseT, r: 0, c: 0, cb: 0 }, pos: [0, 0, v.baseT / 2] },
+      { key: 'anneau', type: 'cyl', name: 'Anneau', mode: 'add', part: v.c, p: { D: r2(2 * R), H: v.W, Di: v.dc }, rot: [90, 0, 0], pos: [0, 0, cz] },
+      { key: 'ouverture', type: 'box', name: 'Ouverture', mode: 'sub', part: 0, useJeu: false, p: { L: wOpen, l: v.W + 2, H: r2(R + 2), r: 0 }, pos: [0, 0, r2(cz + (R + 2) / 2)] },
+    ];
+    if (v.holes > 0) for (const s of [-1, 1]) out.push({ key: `vis${s}`, type: 'cyl', name: 'Trou de vis', mode: 'sub', part: 0, useJeu: false, p: { D: v.holes, H: v.baseT + 2, Di: 0 }, pos: [r2(s * (R + v.ear / 2)), 0, v.baseT / 2] });
+    return out;
+  },
+};
+
+TEMPLATES.boitier = {
+  label: 'Boîtier à vis',
+  icon: '🔩',
+  desc: 'Boîtier avec 4 plots de vis dans les coins et son couvercle percé. Les deux sont imprimés côte à côte.',
+  params: [
+    { k: 'L', label: 'Longueur extérieure', def: 90, step: 5 },
+    { k: 'W', label: 'Largeur extérieure', def: 60, step: 5 },
+    { k: 'H', label: 'Hauteur du boîtier', def: 35, step: 5, help: 'Sans le couvercle.' },
+    { k: 'wall', label: 'Épaisseur des parois', def: 2, step: 0.4 },
+    { k: 'floor', label: 'Épaisseur du fond', def: 2, step: 0.4 },
+    { k: 'r', label: 'Arrondi des angles', def: 4, step: 1 },
+    { k: 'lidT', label: 'Épaisseur du couvercle', def: 2.5, step: 0.5 },
+    { k: 'screw', label: 'Vis (Ø nominal)', def: 3, step: 0.5, help: 'M3 = 3. Les plots sont prévus pour des vis à tôle ou des vis qui se vissent dans le plastique.' },
+    { k: 'c1', label: 'Couleur du boîtier', kind: 'color', def: 0 },
+    { k: 'c2', label: 'Couleur du couvercle', kind: 'color', def: 5 },
+  ],
+  build(v) {
+    const gap = 10, bx = -(v.L / 2 + gap / 2), lx = v.L / 2 + gap / 2;
+    const inL = v.L - 2 * v.wall, inW = v.W - 2 * v.wall;
+    const pD = r2(v.screw + 4.4), pilot = r2(v.screw * 0.82), pass = r2(v.screw + 0.4);
+    const pr = pD / 2, px = r2(inL / 2 - pr + 0.6), py = r2(inW / 2 - pr + 0.6);
+    const hPost = r2(v.H - v.floor - 0.4);
+    const hin = v.H - v.floor + 1;
+    const out = [
+      { key: 'corps', type: 'box', name: 'Boîtier', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: v.H, r: v.r, c: 0, cb: 0.4 }, f: { edge: 'chamfer' }, pos: [r2(bx), 0, v.H / 2] },
+      { key: 'vide', type: 'box', name: 'Intérieur', mode: 'sub', part: 0, useJeu: false, p: { L: r2(inL), l: r2(inW), H: r2(hin), r: Math.max(0.5, v.r - v.wall) }, pos: [r2(bx), 0, r2(v.floor + hin / 2)] },
+    ];
+    const corners = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+    corners.forEach(([sx, sy], i) => out.push({ key: `plot${i}`, type: 'cyl', name: `Plot ${i + 1}`, mode: 'add', part: v.c1, p: { D: pD, H: hPost, Di: 0 }, pos: [r2(bx + sx * px), r2(sy * py), r2(v.floor + hPost / 2 - 0.2)] }));
+    corners.forEach(([sx, sy], i) => out.push({ key: `pilote${i}`, type: 'cyl', name: `Trou de plot ${i + 1}`, mode: 'sub', part: 0, useJeu: false, p: { D: pilot, H: r2(Math.min(hPost, 14)), Di: 0 }, pos: [r2(bx + sx * px), r2(sy * py), r2(v.H - Math.min(hPost, 14) / 2 - 0.4 + 0.02)] }));
+    out.push({ key: 'couvercle', type: 'box', name: 'Couvercle', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: v.lidT, r: v.r, c: 0, cb: 0.4 }, f: { edge: 'chamfer' }, pos: [r2(lx), 0, v.lidT / 2] });
+    corners.forEach(([sx, sy], i) => out.push({ key: `passage${i}`, type: 'cyl', name: `Trou du couvercle ${i + 1}`, mode: 'sub', part: 0, useJeu: false, p: { D: pass, H: v.lidT + 2, Di: 0 }, pos: [r2(lx + sx * px), r2(sy * py), v.lidT / 2] }));
+    return out;
+  },
+};
+
+TEMPLATES.supporttel = {
+  label: 'Support téléphone / tablette',
+  icon: '📱',
+  desc: 'Pupitre incliné avec un rebord devant et une fente pour le câble de charge.',
+  params: [
+    { k: 'W', label: 'Largeur du support', def: 80, step: 5 },
+    { k: 'dev', label: 'Épaisseur de l\'appareil', def: 12, step: 1, help: 'Téléphone avec coque ≈ 12 mm, tablette ≈ 10 à 14 mm.' },
+    { k: 'ang', label: 'Inclinaison du dos (° par rapport à la verticale)', def: 25, step: 5 },
+    { k: 'Hb', label: 'Hauteur du dos (le long de la pente)', def: 90, step: 5 },
+    { k: 'wall', label: 'Épaisseur du dos et du rebord', def: 4, step: 0.5 },
+    { k: 'baseT', label: 'Épaisseur de la base', def: 4, step: 0.5 },
+    { k: 'lip', label: 'Hauteur du rebord avant', def: 14, step: 1 },
+    { k: 'cable', label: 'Fente pour câble : largeur (0 = aucune)', def: 14, step: 2 },
+    { k: 'c', label: 'Couleur', kind: 'color', def: 0 },
+  ],
+  build(v) {
+    const a = Math.max(0, Math.min(60, v.ang)) * Math.PI / 180, sa = Math.sin(a), ca = Math.cos(a);
+    const tb = v.wall, g = r2(v.dev / ca + 1); // espace horizontal pour l'appareil
+    const yb = r2(v.wall + g); // coin avant-bas du dos (le rebord commence à y = 0)
+    const yEnd = r2(yb + tb * ca + v.Hb * sa * 0.7 + 4);
+    const yc = r2(yEnd / 2); // on centre la base en Y
+    const Y = (y) => r2(y - yc);
+    const out = [
+      { key: 'base', type: 'box', name: 'Base', mode: 'add', part: v.c, p: { L: v.W, l: yEnd, H: v.baseT, r: 0, c: 0, cb: 0 }, pos: [0, 0, v.baseT / 2] },
+      { key: 'rebord', type: 'box', name: 'Rebord', mode: 'add', part: v.c, p: { L: v.W, l: v.wall, H: r2(v.lip + 0.5), r: 0, c: 0, cb: 0 }, pos: [0, Y(v.wall / 2), r2(v.baseT + v.lip / 2 - 0.25)] },
+      { key: 'dos', type: 'box', name: 'Dos', mode: 'add', part: v.c, p: { L: v.W, l: tb, H: v.Hb, r: 0, c: 0, cb: 0 }, rot: [-v.ang, 0, 0],
+        pos: [0, Y(yb + (tb / 2) * ca + (v.Hb / 2) * sa), r2(v.baseT - (tb / 2) * sa + (v.Hb / 2) * ca - 0.5)] },
+    ];
+    if (v.cable > 0 && v.Hb > 30) {
+      out.push({ key: 'fente', type: 'box', name: 'Fente câble', mode: 'sub', part: 0, useJeu: false, p: { L: v.cable, l: tb + 4, H: 18, r: 0 }, rot: [-v.ang, 0, 0],
+        pos: [0, Y(yb + (tb / 2) * ca + 10 * sa), r2(v.baseT - (tb / 2) * sa + 10 * ca)] });
+    }
+    return out;
+  },
+};
+
 export function defaults(kind) {
   return Object.fromEntries(TEMPLATES[kind].params.map((p) => [p.k, p.def]));
 }

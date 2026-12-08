@@ -6,9 +6,10 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.7.2)
+## Fonctions (v0.8.0)
 
-**Modèles prêts à remplir** (onglet « Modèle ») :
+**Modèles prêts à remplir** (onglet « Modèle ») : Plaque prénom, Support à outils, Boîte avec couvercle, **Charnière**, **Clip à câble**, **Boîtier à vis**, **Support téléphone**.
+
 - **Plaque prénom** : texte en relief (polices du téléphone), forme festonnée / rectangle / ovale, cadre, trous de fixation, 3 couleurs (cadre, fond, lettres).
 - **Support à outils** : rangée de trous à diamètre croissant, diamètres gravés.
 - « Détacher le modèle » rend chaque forme modifiable à la main.
@@ -23,6 +24,12 @@ Lien : https://orlcode.github.io/etabli/
 - **Alignement** : dans l'onglet Cotes, « Aligner sur une autre forme » cale la forme choisie sur une autre (ou sur toute la pièce) : début, centre, fin, ou juste contre elle (ex. posée dessus), axe par axe.
 - **Groupes** : donne le même nom de groupe à plusieurs formes (onglet Cotes) pour les déplacer, les tourner de 90°, les dupliquer ou les supprimer ensemble.
 - **Fusionner** : dans Cotes, coche d'autres formes qui ajoutent et fusionne-les en un seul bloc (même matière, ↶ annule). Le mode « Commun » n'est plus proposé.
+- **Esquisse 2D** : dessine un contour au doigt (touche pour ajouter un point, glisse pour le déplacer, X/Y précis), puis **extrusion** (épaisseur) ou **révolution** (un profil qui tourne : vase, bobine, bouton…). Formes et profils prêts.
+- **Chanfrein / congé sur arêtes choisies** (pavé) : touche les arêtes à traiter, choisis la taille.
+- **Coque creuse** : vide un pavé, cylindre, cône, sphère ou prisme avec une épaisseur de paroi, fermé ou ouvert dessus / dessous.
+- **Variantes** : enregistre plusieurs jeux de cotes nommées (« petit », « grand ») et passe de l'un à l'autre.
+- **Couper en deux** (onglet Exporter) : coupe la pièce par un plan, avec plots d'assemblage, moitiés posées à plat, export STL ou 3MF.
+- **Jeu d'impression** : jeu par défaut des nouvelles pièces (Réglages) et boutons Serré / Normal / Large.
 - **Répétition** : en grille (X, Y et Z, une seule ligne = réseau linéaire) ou en cercle (nombre, rayon, angle total : tour complet ou arc).
 - **Symétrie (miroir)** par le plan X, Y et/ou Z, à la position choisie ; la copie retournée suit l'original.
 - **Corbeille rapide** : quand une forme est choisie dans la vue 3D, un bouton 🗑 apparaît à côté d'elle pour la supprimer (↶ pour annuler).

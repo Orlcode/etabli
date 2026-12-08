@@ -34,6 +34,10 @@
       <button data-template="plaque"><span>🏷</span><b>Plaque prénom</b><small>Texte en relief, cadre festonné, 1 ou 3 couleurs</small></button>
       <button data-template="boite"><span>📦</span><b>Boîte avec couvercle</b><small>Couvercle à rebord qui s'emboîte</small></button>
       <button data-template="support"><span>🔧</span><b>Support à outils</b><small>Rangée de trous, diamètres gravés</small></button>
+      <button data-template="charniere"><span>🚪</span><b>Charnière</b><small>À axe, imprimée à plat, jeu réglable</small></button>
+      <button data-template="clip"><span>📎</span><b>Clip à câble</b><small>Anneau ouvert sur base à visser</small></button>
+      <button data-template="boitier"><span>🔩</span><b>Boîtier à vis</b><small>4 plots de vis, couvercle percé</small></button>
+      <button data-template="supporttel"><span>📱</span><b>Support téléphone</b><small>Pupitre incliné, fente de câble</small></button>
     </div>
 
     <button id="install-btn" class="ghost-btn" hidden>Installer l'appli sur ce téléphone</button>
@@ -51,6 +55,10 @@
         <label>Z<input id="plate-z" inputmode="decimal"></label>
       </div>
       <p class="hint small">Par défaut : 256 × 256 × 256 (Elegoo Centauri Carbon).</p>
+
+      <h3>Tolérance d'impression (jeu)</h3>
+      <p class="hint small">Le jeu de départ des <b>nouvelles pièces</b> : l'espace laissé pour que les pièces s'emboîtent (réglable ensuite pour chaque pièce). Dépend de ton imprimante : fais un test de 0,1 à 0,4 mm.</p>
+      <div class="row-line"><span>Jeu par défaut</span><div class="num"><input id="jeu-default" inputmode="decimal" aria-label="Jeu par défaut"></div><span class="unit">mm</span></div>
 
       <h3>Polices ajoutées</h3>
       <p class="hint small">Télécharge une police (fichier <b>.ttf</b>, <b>.otf</b> ou <b>.woff</b>, par exemple sur Google Fonts ou dafont), puis importe-la ici. Elle apparaîtra dans la liste des polices des textes. Elle reste dans ce téléphone et marche hors ligne.</p>
@@ -117,6 +125,8 @@
         <button data-add="prism"><span>⬡</span>Prisme</button>
         <button data-add="screw" class="sub"><span>⊕</span>Trou de vis</button>
         <button data-add="thread"><span>≋</span>Filetage</button>
+        <button data-add="sketch"><span>✎</span>Esquisse</button>
+        <button data-add="revolve"><span>◔</span>Révolution</button>
         <button data-add="tap" class="sub"><span>≋</span>Taraudage</button>
         <label for="file-add"><span>⬢</span>Fichier</label>
       </div>
@@ -132,6 +142,7 @@
           <div class="num"><button data-jeu="-1">−</button><input id="jeu-input" inputmode="decimal"><button data-jeu="1">+</button></div>
           <span class="unit">mm</span>
         </div>
+        <div class="jeu-presets" id="jeu-presets"></div>
         <p class="hint small">Le jeu est l'espace laissé pour que les pièces s'emboîtent. Il est ajouté automatiquement au diamètre et à la largeur des formes qui <b>creusent</b> (trous, logements). Exemple : trou de 5 + jeu de 0,2 → trou réel de 5,2 mm.</p>
       </div>
 
@@ -160,6 +171,25 @@
       <p class="hint small">Le fichier arrive dans le dossier <b>Téléchargements</b> du téléphone. De là, tu peux l'envoyer vers ton PC ou l'ouvrir dans ton trancheur.</p>
       <p class="hint small"><b>STL</b> : toute la pièce fusionnée en <b>un seul bloc</b>, pour une impression d'une seule couleur (ou avec changement de filament à une hauteur donnée).</p>
       <p class="hint small"><b>3MF</b> : <b>une pièce par couleur</b>, assemblées. Dans ElegooSlicer / OrcaSlicer, choisis le filament de chaque pièce pour imprimer en multicolore. Garde aussi l'unité (mm).</p>
+
+      <div class="cut-box" id="cut-box">
+        <h3>Couper en deux (pièce plus grande que le plateau)</h3>
+        <p class="hint small">Coupe la pièce par un plan, avec des <b>plots</b> d'assemblage : de petits cylindres sur une moitié, des trous (avec le jeu de la pièce) sur l'autre. Les deux moitiés sont posées <b>à plat sur leur face de coupe</b>, côte à côte, prêtes à imprimer.</p>
+        <label class="field"><span>Couper selon l'axe</span><select id="cut-axis"><option value="2">Z (en hauteur, couche horizontale)</option><option value="0">X (gauche / droite)</option><option value="1">Y (avant / arrière)</option></select></label>
+        <div class="row-line"><span>Position de la coupe</span><div class="num"><input id="cut-at" inputmode="decimal" aria-label="Position de la coupe"></div><span class="unit">mm</span></div>
+        <label class="field"><span>Plots d'assemblage</span><select id="cut-pins"><option value="0">Aucun</option><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option></select></label>
+        <div class="row-line"><span>Ø des plots</span><div class="num"><input id="cut-d" inputmode="decimal" value="5" aria-label="Diamètre des plots"></div><span class="unit">mm</span></div>
+        <div class="row-line"><span>Longueur des plots</span><div class="num"><input id="cut-depth" inputmode="decimal" value="6" aria-label="Longueur des plots"></div><span class="unit">mm</span></div>
+        <label class="check"><input type="checkbox" id="cut-flat" checked><span>Poser chaque moitié à plat sur sa face de coupe</span></label>
+        <div class="export-btns">
+          <button id="cut-preview" class="ghost-btn">👁 Voir la découpe</button>
+        </div>
+        <div class="export-btns">
+          <button id="cut-stl" class="primary">Couper et exporter en STL</button>
+          <button id="cut-3mf" class="primary">Couper et exporter en 3MF</button>
+        </div>
+        <p class="hint small" id="cut-info"></p>
+      </div>
     </div>
   </div>
 </section>
