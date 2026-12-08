@@ -25,12 +25,12 @@ import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName
 import { convexHull } from './hull.js';
 import { cutPiece } from './cut.js';
 import { helpFor, SECTION_HELP, LABEL_HELP, HELP } from './help.js';
-import { fromPoly, toPoly, intersect } from './csg.js';
+import { fromPoly, toPoly, intersect, subtract, union } from './csg.js';
 import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.11.1';
+export const VERSION = '0.12.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -350,7 +350,7 @@ function change(fn, { rebuildForm = true } = {}) {
   const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants });
   // On note où est le dessous de chaque forme qui ajoute…
   const bottoms = new Map();
-  for (const o of p.objects) if (o.mode === 'add' && !o.up) { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
+  for (const o of p.objects) if (o.mode === 'add' && !o.up) { try { bottoms.set(o.id, [o.pos[2], flatPoly(o).min[2]]); } catch { /* ignorée */ } }
   // …et pour une forme collée sur une face (o.up), où est le côté posé sur la face
   const contacts = new Map();
   for (const o of p.objects) if (o.up) { try { contacts.set(o.id, [JSON.stringify([o.pos, o.rot, o.up]), contactOf(o)]); } catch { /* ignorée */ } }
@@ -364,7 +364,7 @@ function change(fn, { rebuildForm = true } = {}) {
     const b = bottoms.get(o.id);
     if (!b || o.mode !== 'add' || o.pos[2] !== b[0]) continue;
     try {
-      const nb = shapeOf(o).poly.min[2];
+      const nb = flatPoly(o).min[2];
       if (Math.abs(nb - b[1]) > 1e-6) { o.pos[2] = round2(o.pos[2] + b[1] - nb); }
     } catch { /* ignorée */ }
   }
@@ -423,9 +423,15 @@ function select(id, goToDims = false) {
   if (goToDims && id) selectTab('dims');
 }
 
+// La forme « à plat », sans la projection sur la surface (sert à garder
+// son dessous ou son côté collé en place quand on change ses cotes)
+const flatPoly = (o) => (o.wrap ? buildShape({ ...o, wrap: undefined }, state.project.jeu, state.meshes) : shapeOf(o).poly);
+
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
 // mir : symétries à appliquer à cette copie, [[axe, position du plan], …]
 function shapeOf(obj, cacheId = obj.id, mir = null) {
+  // (pendant qu'on la fait glisser au doigt, on la montre à plat : la projection est refaite au lâcher)
+  if (obj.wrap && WRAP_TYPES.has(obj.type) && obj.mode !== 'int' && state.drag?.id !== obj.id) return wrapShapeOf(obj, cacheId, mir);
   const clip = obj.clip && obj.mode === 'add';
   let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.shell, obj.edges, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0, mir]);
   // Une forme « rognée » dépend aussi des autres formes : leur état fait partie de la clé
@@ -473,6 +479,102 @@ function clipToSurface(poly, others) {
   for (let i = 0; i < out.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], out.pos[i + k]); max[k] = Math.max(max[k], out.pos[i + k]); }
   out.min = min; out.max = max;
   return out;
+}
+
+
+// =====================================================================
+//  ÉPOUSER LA SURFACE (v0.12) : texte (ou forme plate) qui suit la pièce
+// ---------------------------------------------------------------------
+//  La forme est « projetée » sur la pièce dans la direction de sa face
+//  (o.up, ou vers le haut) : chaque lettre suit exactement la surface
+//  qu'elle recouvre, même courbe (cylindre, sphère, STL…).
+//   - en relief (ajoute) : lettres = (colonne de la forme ∩ pièce
+//     décalée de la hauteur du relief) − pièce. Le dessus des lettres
+//     est donc à « relief » mm au-dessus de la surface, partout.
+//   - gravée (creuse) : creux = colonne − pièce décalée de la profondeur
+//     vers l'intérieur : retirée de la pièce, elle enlève une couche
+//     d'épaisseur « profondeur » sous la surface.
+//  La « colonne » = la même forme, très haute (au-dessus et en dessous).
+// =====================================================================
+const WRAP_TYPES = new Set(['text', 'sketch', 'box', 'cyl', 'prism', 'plate']);
+const WRAP_SINK = 0.05; // les lettres en relief entrent un peu dans la pièce (fusion franche)
+
+const shiftPoly = (poly, d) => {
+  const pos = Float64Array.from(poly.pos);
+  for (let i = 0; i < pos.length; i += 3) { pos[i] += d[0]; pos[i + 1] += d[1]; pos[i + 2] += d[2]; }
+  return { pos, sizes: poly.sizes, min: poly.min.map((v, k) => v + d[k]), max: poly.max.map((v, k) => v + d[k]) };
+};
+const boxesTouch = (a, b) => [0, 1, 2].every((k) => a.min[k] <= b.max[k] && b.min[k] <= a.max[k]);
+
+// Surfaces sur lesquelles la forme se projette : les formes qui ajoutent
+// (sauf elle-même, les autres formes qui épousent, et son propre groupe)
+function wrapTargets(obj) {
+  return state.project.objects.filter((o) => o.mode === 'add' && o.id !== obj.id && !(o.wrap && WRAP_TYPES.has(o.type)) && !o.clip && !(obj.group && o.group === obj.group));
+}
+
+function wrapShapeOf(obj, cacheId, mir) {
+  const targets = wrapTargets(obj);
+  let key = JSON.stringify(['wrap', obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.up, mir]);
+  key += JSON.stringify(targets.map((o) => [o.id, o.type, o.p, o.f, o.shell, o.edges, o.pos, o.rot, o.rep, o.sym, o.meshId]));
+  const c = state.cache.get(cacheId);
+  if (c && c.key === key) return c;
+  let poly = buildWrapped(obj, targets);
+  if (mir) for (const [axis, at] of mir) poly = mirrorPoly(poly, axis, at);
+  const entry = { key, poly, tris: polyToTris(poly) };
+  state.cache.set(cacheId, entry);
+  return entry;
+}
+
+function buildWrapped(obj, targets) {
+  const n = unit(obj.up || [0, 0, 1]);
+  const flat = buildShape({ ...obj, wrap: undefined, useJeu: false }, 0, state.meshes);
+  const h = obj.p.H;
+  const nominal = nominalSize(obj);
+  // Hauteur de la colonne : assez pour rattraper la courbure sous la forme
+  // (une surface qui tourne de 90° sous la forme descend de sa demi-largeur)
+  const reach = Math.max(nominal[0], nominal[1]) / 2 + h + 2;
+  const tallP = { ...obj.p, H: 2 * reach };
+  if ('c' in tallP) tallP.c = 0;
+  if ('cb' in tallP) tallP.cb = 0;
+  const tall = buildShape({ ...obj, p: tallP, wrap: undefined, useJeu: false, mode: 'add', shell: undefined }, 0, state.meshes);
+  // Les surfaces proches de la colonne (copies comprises)
+  const polys = [];
+  for (const t of targets) {
+    for (const cp of expand(t)) {
+      let pl;
+      try { pl = shapeOf(cp.obj, cp.cid, cp.mir).poly; } catch { continue; }
+      if (boxesTouch(pl, { min: tall.min.map((v) => v - h - 1), max: tall.max.map((v) => v + h + 1) })) polys.push(pl);
+    }
+  }
+  if (!polys.length) return flat; // rien en dessous : la forme reste plate
+  const col = fromPoly(tall);
+  let out;
+  if (obj.mode === 'add') {
+    out = null;
+    for (const pl of polys) {
+      const part = intersect(col, fromPoly(shiftPoly(pl, n.map((v) => v * h))));
+      if (part.length) out = out ? union(out, part) : part;
+    }
+    if (!out) return flat;
+    for (const pl of polys) out = subtract(out, fromPoly(shiftPoly(pl, n.map((v) => -v * WRAP_SINK))));
+  } else {
+    // Creux : la colonne moins la pièce enfoncée de la profondeur…
+    let e = col;
+    for (const pl of polys) e = subtract(e, fromPoly(shiftPoly(pl, n.map((v) => -v * h))));
+    // …puis on ne garde que ce qui est dans la pièce (+ un peu au-dessus pour une découpe nette)
+    out = null;
+    for (const pl of polys) {
+      const part = intersect(e, fromPoly(shiftPoly(pl, n.map((v) => v * STICK_LIFT))));
+      if (part.length) out = out ? union(out, part) : part;
+    }
+    if (!out) return flat;
+  }
+  const res = toPoly(out);
+  if (!res.sizes.length) return flat;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < res.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], res.pos[i + k]); max[k] = Math.max(max[k], res.pos[i + k]); }
+  res.min = min; res.max = max;
+  return res;
 }
 
 // Répétition : une forme peut être recopiée en grille ou en cercle,
@@ -1401,6 +1503,17 @@ function renderDimsBody() {
       el('p', { class: 'hint small', textContent: 'Pour boucher une encoche, une fente, un creux de n\'importe quelle forme : pose cette forme par-dessus, un peu plus grande. Elle est coupée là où elle dépasserait de la surface autour, et comble seulement le creux.' })));
   }
 
+  // Épouser la surface (texte, esquisse, formes plates…)
+  if (WRAP_TYPES.has(o.type) && o.mode !== 'int' && !(o.type === 'sketch' && o.f?.op === 'revolve')) {
+    const cb = el('input', { type: 'checkbox', checked: !!o.wrap });
+    cb.addEventListener('change', () => change((p) => { const t = find(p, o.id); if (cb.checked) t.wrap = true; else delete t.wrap; }));
+    form.append(el('div', { class: 'section' },
+      el('label', { class: 'check' }, cb, el('span', { textContent: 'Épouser la surface de la pièce' })),
+      el('p', { class: 'hint small', textContent: o.mode === 'add'
+        ? `Le dessous suit exactement la surface en dessous (même courbe), et le relief garde partout ${fmt(o.p.H)} mm (sa hauteur). Colle d'abord la forme sur la face (bouton 🧲), puis coche cette case.`
+        : `Le creux suit exactement la surface (même courbe), sur ${fmt(o.p.H)} mm de profondeur (sa hauteur). Colle d'abord la forme sur la face (bouton 🧲), puis coche cette case.` })));
+  }
+
   // Réglages qui ne sont pas des nombres (texte, police…)
   if (def.fields) {
     const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Réglages' }));
@@ -2253,7 +2366,7 @@ const stickMembers = (p, o) => (o.group ? groupMembers(p, o.group) : [o]);
 // Position, le long de o.up, du côté collé : le plus bas pour une forme qui
 // ajoute, le plus haut pour une forme qui creuse
 function contactOf(o) {
-  const a = shapeOf(o).poly.pos, u = o.up, sub = o.mode !== 'add';
+  const a = flatPoly(o).pos, u = o.up, sub = o.mode !== 'add';
   let m = sub ? -Infinity : Infinity;
   for (let i = 0; i < a.length; i += 3) {
     const s = a[i] * u[0] + a[i + 1] * u[1] + a[i + 2] * u[2];
@@ -2408,9 +2521,13 @@ function stickSection(o) {
 // =====================================================================
 const toolShapes = (kind, v) => TEMPLATES[kind].build(v).map((o) => ({ rot: [0, 0, 0], useJeu: true, ...o }));
 
+// L'ancien modèle « Plaque à incruster » est la plaque prénom en style « en creux »
+const toolDefaults = (kind) => ({ ...tplDefaults(kind), ...(kind === 'incruste' ? { style: 'incruste' } : {}) });
+const toolParams = (kind, v) => TEMPLATES[kind].params.filter((prm) => (!prm.when || prm.when(v)) && !(kind === 'incruste' && prm.k === 'style'));
+
 function insertTool(kind) {
   const T = TEMPLATES[kind], p = state.project;
-  const v = tplDefaults(kind);
+  const v = toolDefaults(kind);
   let shapes;
   try { shapes = toolShapes(kind, v); } catch (e) { return toast(e.message, true); }
   const label = T.toolLabel || T.label;
@@ -2501,7 +2618,7 @@ function toolSection(o) {
   sec.append(el('p', { class: 'hint small', textContent: 'Change un réglage : toutes les formes de l\'outil sont refaites, au même endroit (même collées sur une face). Les retouches faites à la main sur une de ses formes sont alors perdues.' }));
   const v = o.tool.v;
   const set = (k) => (x) => rebuildTool(o.tool.id, { ...v, [k]: x });
-  for (const prm of T.params) {
+  for (const prm of toolParams(o.tool.kind, v)) {
     const val = v[prm.k] ?? prm.def;
     if (prm.kind === 'color') sec.append(colorRow(prm.label, val, set(prm.k)));
     else if (prm.kind) sec.append(fieldRow(prm.label, prm.kind, val, prm.options, set(prm.k)));
@@ -2880,4 +2997,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { shapeOf, insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
