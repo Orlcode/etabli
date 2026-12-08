@@ -7,7 +7,7 @@
 //
 //  Deux « tiroirs » (object stores) :
 //   - projects : nom, dates, réglages, miniature  → léger, pour la liste
-//   - meshes   : la forme d'origine (les triangles) → lourd, chargé à la demande
+//   - meshes   : les fichiers importés (les triangles) → lourd, chargé à la demande
 // =====================================================================
 
 const DB_NAME = 'etabli';
@@ -59,11 +59,15 @@ export function getMesh(id) {
   );
 }
 
-export function createProject(project, positions) {
-  return run(['projects', 'meshes'], 'readwrite', (tx) => {
-    tx.objectStore('projects').put(project);
-    tx.objectStore('meshes').put({ id: project.id, positions: positions.buffer.slice(0) });
+// Range la forme d'un fichier importé (les triangles), sous un identifiant
+export function putMesh(id, positions) {
+  return run(['meshes'], 'readwrite', (tx) => {
+    tx.objectStore('meshes').put({ id, positions: positions.buffer.slice(positions.byteOffset, positions.byteOffset + positions.byteLength) });
   });
+}
+
+export function deleteMeshes(ids) {
+  return run(['meshes'], 'readwrite', (tx) => { for (const id of ids) tx.objectStore('meshes').delete(id); });
 }
 
 export function saveProject(project) {
@@ -71,10 +75,7 @@ export function saveProject(project) {
 }
 
 export function deleteProject(id) {
-  return run(['projects', 'meshes'], 'readwrite', (tx) => {
-    tx.objectStore('projects').delete(id);
-    tx.objectStore('meshes').delete(id);
-  });
+  return run(['projects'], 'readwrite', (tx) => tx.objectStore('projects').delete(id));
 }
 
 // Réglages simples (taille du plateau…) : localStorage suffit

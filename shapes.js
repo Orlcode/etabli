@@ -1,0 +1,279 @@
+// =====================================================================
+//  shapes.js — La mallette : fabrication des formes de base
+// ---------------------------------------------------------------------
+//  Chaque forme est décrite par un petit objet (son « réglage ») :
+//    { type: 'box', mode: 'add', p: { L: 40, l: 20, H: 10, r: 0 },
+//      pos: [x, y, z], rot: [rx, ry, rz] }
+//
+//  - p    : les cotes propres à la forme (longueur, diamètre…)
+//  - pos  : X et Y = centre de la forme ; Z = hauteur de son DESSOUS.
+//           Donc Z = 0 veut dire « posée sur le plateau ».
+//  - rot  : rotations en degrés autour de X, puis Y, puis Z.
+//  - mode : 'add' = ajoute de la matière, 'sub' = creuse.
+//
+//  La forme est fabriquée en « polygones » (faces plates : triangles,
+//  carrés, disques à n côtés). C'est le format attendu par le moteur
+//  qui additionne / soustrait les formes (csg.js).
+//  Format compact : { pos: Float64Array (x,y,z…), sizes: Uint32Array
+//  (nombre de sommets de chaque polygone) }.
+// =====================================================================
+
+// Catalogue : nom affiché, icône, cotes réglables (clé, libellé, défaut)
+export const SHAPES = {
+  box: {
+    label: 'Pavé', icon: '▢',
+    params: [['L', 'Longueur (X)', 40], ['l', 'Largeur (Y)', 20], ['H', 'Hauteur (Z)', 10], ['r', 'Arrondi des angles', 0]],
+  },
+  cyl: {
+    label: 'Cylindre', icon: '◯',
+    params: [['D', 'Diamètre', 20], ['H', 'Hauteur', 10], ['Di', 'Ø intérieur (0 = plein)', 0]],
+  },
+  cone: {
+    label: 'Cône', icon: '△',
+    params: [['D1', 'Ø du bas', 20], ['D2', 'Ø du haut (0 = pointe)', 0], ['H', 'Hauteur', 15]],
+  },
+  sphere: {
+    label: 'Sphère', icon: '●',
+    params: [['D', 'Diamètre', 20]],
+  },
+  mesh: {
+    label: 'Fichier', icon: '⬢',
+    params: [['L', 'Longueur (X)', 0], ['l', 'Largeur (Y)', 0], ['H', 'Hauteur (Z)', 0]],
+  },
+};
+
+// Petit dépassement des formes « creuser » (en mm) : évite qu'un trou de
+// même hauteur que la pièce laisse une peau infiniment fine en haut/bas.
+export const SUB_EPS = 0.02;
+
+// Nombre de côtés d'un cercle : assez pour que l'impression soit lisse
+// (segments d'environ 0,9 mm), multiple de 4 pour rester symétrique.
+export function segments(d) {
+  const n = Math.ceil((Math.PI * Math.max(d, 0.1)) / 0.9);
+  return Math.min(192, Math.max(24, Math.ceil(n / 4) * 4));
+}
+
+// --- Assemblage des polygones ----------------------------------------
+class Builder {
+  constructor() { this.c = []; this.s = []; }
+  add(pts) {
+    if (pts.length < 3) return;
+    for (const p of pts) this.c.push(p[0], p[1], p[2]);
+    this.s.push(pts.length);
+  }
+  done() { return { pos: new Float64Array(this.c), sizes: new Uint32Array(this.s) }; }
+}
+
+// Fait « monter » un contour plat (vu de dessus, sens anti-horaire)
+// entre z0 et z1 : fond, dessus et murs.
+function extrude(b, outline, z0, z1, withCaps = true) {
+  const n = outline.length;
+  if (withCaps) {
+    b.add(outline.map(([x, y]) => [x, y, z1]));
+    b.add(outline.map(([x, y]) => [x, y, z0]).reverse());
+  }
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = outline[i], [bx, by] = outline[(i + 1) % n];
+    b.add([[ax, ay, z0], [bx, by, z0], [bx, by, z1], [ax, ay, z1]]);
+  }
+}
+
+function circle(r, n) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    pts.push([r * Math.cos(a), r * Math.sin(a)]);
+  }
+  return pts;
+}
+
+// Rectangle aux coins arrondis (rayon r), centré
+function roundedRect(L, l, r) {
+  r = Math.min(r, L / 2 - 1e-3, l / 2 - 1e-3);
+  if (r <= 0.01) return [[-L / 2, -l / 2], [L / 2, -l / 2], [L / 2, l / 2], [-L / 2, l / 2]];
+  const q = Math.max(2, segments(2 * r) / 4); // côtés par quart de cercle
+  const pts = [];
+  const corners = [[L / 2 - r, -l / 2 + r, -90], [L / 2 - r, l / 2 - r, 0], [-L / 2 + r, l / 2 - r, 90], [-L / 2 + r, -l / 2 + r, 180]];
+  for (const [cx, cy, a0] of corners)
+    for (let i = 0; i <= q; i++) {
+      const a = ((a0 + (90 * i) / q) * Math.PI) / 180;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  return pts;
+}
+
+// --- Les formes (fabriquées centrées sur l'origine) -------------------
+function makeBox({ L, l, H, r }) {
+  const b = new Builder();
+  extrude(b, roundedRect(L, l, r || 0), -H / 2, H / 2);
+  return b.done();
+}
+
+function makeCyl({ D, H, Di }) {
+  const b = new Builder();
+  const n = segments(D);
+  const outer = circle(D / 2, n);
+  if (!(Di > 0) || Di >= D - 0.01) {
+    extrude(b, outer, -H / 2, H / 2);
+    return b.done();
+  }
+  // Tube : un anneau en haut et en bas, un mur extérieur et un mur intérieur
+  const inner = circle(Di / 2, n);
+  const z0 = -H / 2, z1 = H / 2;
+  extrude(b, outer, z0, z1, false);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [ox, oy] = outer[i], [px, py] = outer[j], [ix, iy] = inner[i], [jx, jy] = inner[j];
+    b.add([[ox, oy, z1], [px, py, z1], [jx, jy, z1], [ix, iy, z1]]); // dessus
+    b.add([[ix, iy, z0], [jx, jy, z0], [px, py, z0], [ox, oy, z0]]); // dessous
+    b.add([[jx, jy, z0], [ix, iy, z0], [ix, iy, z1], [jx, jy, z1]]); // mur intérieur
+  }
+  return b.done();
+}
+
+function makeCone({ D1, D2, H }) {
+  const b = new Builder();
+  const n = segments(Math.max(D1, D2));
+  const r1 = D1 / 2, r2 = D2 / 2, z0 = -H / 2, z1 = H / 2;
+  const bot = circle(r1, n), top = circle(r2, n);
+  if (r1 > 0.005) b.add(bot.map(([x, y]) => [x, y, z0]).reverse());
+  if (r2 > 0.005) b.add(top.map(([x, y]) => [x, y, z1]));
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const quad = [];
+    if (r1 > 0.005) quad.push([bot[i][0], bot[i][1], z0], [bot[j][0], bot[j][1], z0]);
+    else quad.push([0, 0, z0]);
+    if (r2 > 0.005) quad.push([top[j][0], top[j][1], z1], [top[i][0], top[i][1], z1]);
+    else quad.push([0, 0, z1]);
+    b.add(quad);
+  }
+  return b.done();
+}
+
+function makeSphere({ D }) {
+  const b = new Builder();
+  const n = segments(D), m = n / 2, r = D / 2;
+  const v = (j, i) => {
+    const lat = -Math.PI / 2 + (j / m) * Math.PI, lon = (i / n) * Math.PI * 2;
+    return [r * Math.cos(lat) * Math.cos(lon), r * Math.cos(lat) * Math.sin(lon), r * Math.sin(lat)];
+  };
+  for (let j = 0; j < m; j++)
+    for (let i = 0; i < n; i++) {
+      if (j === 0) b.add([v(0, 0), v(1, i + 1), v(1, i)]);
+      else if (j === m - 1) b.add([v(j, i), v(j, i + 1), v(m, 0)]);
+      else b.add([v(j, i), v(j, i + 1), v(j + 1, i + 1), v(j + 1, i)]);
+    }
+  return b.done();
+}
+
+// Un fichier importé : ses triangles, recentrés puis mis à la taille voulue
+function makeMesh({ L, l, H }, base) {
+  const src = base.tris;
+  const [sx, sy, sz] = base.size;
+  const [cx, cy, cz] = base.center;
+  const kx = sx > 1e-9 ? L / sx : 1, ky = sy > 1e-9 ? l / sy : 1, kz = sz > 1e-9 ? H / sz : 1;
+  const pos = new Float64Array(src.length);
+  for (let i = 0; i < src.length; i += 3) {
+    pos[i] = (src[i] - cx) * kx;
+    pos[i + 1] = (src[i + 1] - cy) * ky;
+    pos[i + 2] = (src[i + 2] - cz) * kz;
+  }
+  return { pos, sizes: new Uint32Array(src.length / 9).fill(3) };
+}
+
+// --- Rotation et mise en place ----------------------------------------
+export function rotMatrix([rx, ry, rz]) {
+  const d = Math.PI / 180;
+  const [cx, sx, cy, sy, cz, sz] = [Math.cos(rx * d), Math.sin(rx * d), Math.cos(ry * d), Math.sin(ry * d), Math.cos(rz * d), Math.sin(rz * d)];
+  // R = Rz · Ry · Rx  (d'abord X, puis Y, puis Z)
+  const m = [
+    cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx,
+    sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx,
+    -sy, cy * sx, cy * cx,
+  ];
+  // Arrondit les valeurs quasi nulles (90° pile ⇒ 0 exact, pas 6e-17)
+  return m.map((v) => (Math.abs(v) < 1e-12 ? 0 : v));
+}
+
+// Cotes réellement utilisées : on ajoute le jeu aux formes creusées.
+// Le jeu s'applique au diamètre / à la largeur, pas à la hauteur.
+export function effectiveParams(obj, jeu) {
+  const p = { ...obj.p };
+  if (obj.mode !== 'sub') return p;
+  const j = obj.useJeu === false ? 0 : jeu;
+  const grow = (k, v) => { if (k in p && p[k] > 0) p[k] += v; };
+  for (const k of ['L', 'l', 'D', 'D1', 'D2']) grow(k, j + SUB_EPS);
+  if ('Di' in p && p.Di > 0) p.Di = Math.max(0, p.Di - j - SUB_EPS);
+  grow('H', SUB_EPS);
+  return p;
+}
+
+// Fabrique la forme finale, tournée et posée à sa place.
+// meshes : Map(id → {tris, size, center}) pour les objets « Fichier ».
+export function buildShape(obj, jeu, meshes) {
+  const p = effectiveParams(obj, jeu);
+  let poly;
+  switch (obj.type) {
+    case 'box': poly = makeBox(p); break;
+    case 'cyl': poly = makeCyl(p); break;
+    case 'cone': poly = makeCone(p); break;
+    case 'sphere': poly = makeSphere(p); break;
+    case 'mesh': {
+      const base = meshes.get(obj.meshId);
+      if (!base) throw new Error('Fichier de la forme introuvable.');
+      poly = makeMesh(p, base);
+      break;
+    }
+    default: throw new Error(`Forme inconnue : ${obj.type}`);
+  }
+
+  // 1) Rotation autour du centre de la forme
+  const m = rotMatrix(obj.rot || [0, 0, 0]);
+  const a = poly.pos;
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < a.length; i += 3) {
+    const x = a[i], y = a[i + 1], z = a[i + 2];
+    a[i] = m[0] * x + m[1] * y + m[2] * z;
+    a[i + 1] = m[3] * x + m[4] * y + m[5] * z;
+    a[i + 2] = m[6] * x + m[7] * y + m[8] * z;
+    for (let k = 0; k < 3; k++) { if (a[i + k] < min[k]) min[k] = a[i + k]; if (a[i + k] > max[k]) max[k] = a[i + k]; }
+  }
+
+  // 2) Mise en place : centre en X/Y, dessous à la hauteur Z
+  const [px, py, pz] = obj.pos || [0, 0, 0];
+  const dz = obj.mode === 'sub' ? SUB_EPS / 2 : 0;
+  const tx = px - (min[0] + max[0]) / 2, ty = py - (min[1] + max[1]) / 2, tz = pz - min[2] - dz;
+  for (let i = 0; i < a.length; i += 3) { a[i] += tx; a[i + 1] += ty; a[i + 2] += tz; }
+  poly.min = [min[0] + tx, min[1] + ty, min[2] + tz];
+  poly.max = [max[0] + tx, max[1] + ty, max[2] + tz];
+  return poly;
+}
+
+// Découpe chaque polygone en triangles (« en éventail ») pour l'affichage
+export function polyToTris(poly) {
+  let n = 0;
+  for (const s of poly.sizes) n += s - 2;
+  const out = new Float32Array(n * 9);
+  let o = 0, base = 0;
+  for (const s of poly.sizes) {
+    for (let k = 1; k < s - 1; k++) {
+      for (const idx of [0, k, k + 1]) {
+        const v = (base + idx) * 3;
+        out[o++] = poly.pos[v]; out[o++] = poly.pos[v + 1]; out[o++] = poly.pos[v + 2];
+      }
+    }
+    base += s;
+  }
+  return out;
+}
+
+// Taille « vraie » d'une forme (sans le jeu), avant rotation
+export function nominalSize(obj) {
+  const p = obj.p;
+  switch (obj.type) {
+    case 'box': case 'mesh': return [p.L, p.l, p.H];
+    case 'cyl': case 'sphere': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
+    case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
+    default: return [0, 0, 0];
+  }
+}

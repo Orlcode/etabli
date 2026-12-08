@@ -9,6 +9,7 @@
 //   - 2 doigts écartés/rapprochés      → zoomer
 //   - 2 doigts qui glissent ensemble   → déplacer la vue
 //   - molette / clic droit (sur PC)    → zoomer / déplacer
+//   - simple appui                     → choisir une forme
 //   - double appui                     → recentrer la vue
 // =====================================================================
 
@@ -101,9 +102,14 @@ export class Viewer {
     this.gridBuf = gl.createBuffer();
     this.minorBuf = gl.createBuffer();
     this.plateBuf = gl.createBuffer();
+    this.ghostBuf = gl.createBuffer();
+    this.ghostNorBuf = gl.createBuffer();
+    this.ghostCount = 0;
+    this.ghostColor = [0.3, 0.6, 1];
+    this.onTap = null; // fonction appelée quand on touche la vue (sélection)
     this.count = 0;
     this.color = [0.95, 0.55, 0.2];
-    this.size = [20, 20, 20];
+    this.bbox = { min: [-10, -10, 0], max: [10, 10, 20], size: [20, 20, 20] };
 
     // Caméra « orbitale » : elle tourne autour d'un point (target)
     this.theta = -Math.PI / 2 + 0.6; // angle horizontal
@@ -140,24 +146,57 @@ export class Viewer {
   }
 
   // Envoie une forme à la puce graphique
-  setMesh(pos, size) {
+  // b = boîte englobante de la pièce {min, max, size} (pour cadrer la vue)
+  setMesh(pos, b) {
     const gl = this.gl;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
     gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.norBuf);
     gl.bufferData(gl.ARRAY_BUFFER, faceNormals(pos), gl.STATIC_DRAW);
     this.count = pos.length / 3;
-    this.size = size;
+    if (b && pos.length) this.bbox = b;
     this.requestRender();
   }
 
   setColor(rgb) { this.color = rgb; this.requestRender(); }
 
+  // « Fantôme » : la forme sélectionnée, dessinée en transparence par-dessus
+  // la pièce (on la voit même si elle est cachée à l'intérieur, ex. un trou)
+  setGhost(tris, rgb) {
+    const gl = this.gl;
+    this.ghostCount = tris ? tris.length / 3 : 0;
+    if (tris) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, tris, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostNorBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, faceNormals(tris), gl.STATIC_DRAW);
+      this.ghostColor = rgb;
+    }
+    this.requestRender();
+  }
+
+  // Rayon partant de l'œil et passant par le point touché à l'écran
+  pickRay(clientX, clientY) {
+    const r = this.canvas.getBoundingClientRect();
+    const nx = ((clientX - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((clientY - r.top) / r.height) * 2;
+    const eye = this.eye();
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
+    const f = unit(sub(this.target, eye));
+    const right = unit(cross(f, [0, 0, 1]));
+    const up = cross(right, f);
+    const t = Math.tan(Math.PI / 8), asp = r.width / r.height;
+    const dir = unit([0, 1, 2].map((k) => f[k] + right[k] * nx * t * asp + up[k] * ny * t));
+    return { origin: eye, dir };
+  }
+
   // Recadre la vue pour voir toute la pièce
   frame() {
-    const [sx, sy, sz] = this.size;
-    const r = Math.max(Math.hypot(sx, sy, sz) / 2, 5);
-    this.target = [0, 0, sz / 2];
+    const { min, max, size } = this.bbox;
+    const r = Math.max(Math.hypot(...size) / 2, 5);
+    this.target = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
     this.dist = r / Math.sin(Math.PI / 8) * 1.05;
     this.theta = -Math.PI / 2 + 0.6;
     this.phi = 0.55;
@@ -236,6 +275,29 @@ export class Viewer {
       gl.drawArrays(gl.TRIANGLES, 0, this.count);
       gl.disableVertexAttribArray(an);
     }
+
+    // 3) Le fantôme de la forme sélectionnée
+    if (this.ghostCount) {
+      gl.useProgram(this.meshProg);
+      const ap = gl.getAttribLocation(this.meshProg, 'aPos');
+      const an = gl.getAttribLocation(this.meshProg, 'aNor');
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
+      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.ghostColor);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostBuf);
+      gl.enableVertexAttribArray(ap);
+      gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostNorBuf);
+      gl.enableVertexAttribArray(an);
+      gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+      gl.disable(gl.DEPTH_TEST);
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, 0.32);
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+      gl.drawArrays(gl.TRIANGLES, 0, this.ghostCount);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.disableVertexAttribArray(an);
+    }
   }
 
   // Petite image de la vue, pour la liste des projets
@@ -255,6 +317,7 @@ export class Viewer {
     const pts = new Map();
     let last = null;
     let lastTap = 0;
+    let down = null; // pour reconnaître un simple appui (sans glisser)
 
     const snapshot = () => {
       const a = [...pts.values()];
@@ -271,13 +334,15 @@ export class Viewer {
         const now = Date.now();
         if (now - lastTap < 300) this.frame();
         lastTap = now;
-      }
+        down = { x: e.clientX, y: e.clientY, t: now };
+      } else down = null;
     });
 
     c.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       const p = pts.get(e.pointerId);
       p.x = e.clientX; p.y = e.clientY;
+      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) down = null;
       const now = snapshot();
       const dx = now.x - last.x, dy = now.y - last.y;
       if (pts.size >= 2) {
@@ -294,6 +359,10 @@ export class Viewer {
     });
 
     const end = (e) => {
+      if (e.type === 'pointerup' && down && pts.size === 1 && Date.now() - down.t < 400 && this.onTap) {
+        this.onTap(e.clientX, e.clientY);
+      }
+      down = null;
       pts.delete(e.pointerId);
       last = pts.size ? snapshot() : null;
     };

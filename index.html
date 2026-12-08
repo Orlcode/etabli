@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1c1e22">
-  <meta name="description" content="Établi 3D : ouvrir, mesurer, redimensionner et exporter des fichiers STL et 3MF sur téléphone, même hors ligne.">
+  <meta name="description" content="Établi 3D : créer des pièces simples et modifier des fichiers STL / 3MF sur téléphone, même hors ligne.">
   <title>Établi 3D</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
@@ -21,16 +21,16 @@
   </header>
 
   <main class="lib-main">
-    <label class="big-btn" for="file-input">
-      <span class="plus">+</span>
-      <span>Ouvrir un fichier<br><small>STL ou 3MF</small></span>
-    </label>
+    <div class="lib-actions">
+      <button class="big-btn" id="new-btn"><span class="plus">+</span><span>Nouvelle pièce<br><small>avec la mallette</small></span></button>
+      <label class="big-btn alt" for="file-input"><span class="plus">⬢</span><span>Ouvrir un fichier<br><small>STL ou 3MF</small></span></label>
+    </div>
     <input type="file" id="file-input" hidden>
 
     <button id="install-btn" class="ghost-btn" hidden>Installer l'appli sur ce téléphone</button>
 
     <h2>Mes projets</h2>
-    <p id="empty" class="hint">Aucun projet pour l'instant. Ouvre un fichier STL ou 3MF pour commencer : il restera enregistré ici, dans ton téléphone.</p>
+    <p id="empty" class="hint">Aucun projet pour l'instant. Crée une pièce ou ouvre un fichier STL / 3MF : il restera enregistré ici, dans ton téléphone.</p>
     <ul id="project-list" class="project-list"></ul>
 
     <details class="settings">
@@ -46,52 +46,69 @@
   </main>
 </section>
 
-<!-- ============ ÉCRAN 2 : l'atelier (vue 3D + outils) ============ -->
+<!-- ============ ÉCRAN 2 : l'atelier ============ -->
 <section id="editor" class="screen" hidden>
   <header class="bar">
     <button id="back-btn" class="icon-btn" aria-label="Retour">‹</button>
     <input id="project-name" class="name-input" aria-label="Nom du projet">
+    <button id="undo-btn" class="icon-btn small" aria-label="Annuler">↶</button>
+    <button id="redo-btn" class="icon-btn small" aria-label="Rétablir">↷</button>
   </header>
 
   <div class="view-wrap">
     <canvas id="view"></canvas>
     <div class="overlay-dims" id="overlay-dims"></div>
-    <div class="overlay-warn" id="overlay-warn" hidden>Dépasse du plateau</div>
+    <div class="overlay-warn" id="overlay-warn" hidden></div>
+    <div class="overlay-calc" id="overlay-calc" hidden>Calcul…</div>
     <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue">⤢</button>
+    <button class="view-btn second" id="measure-btn" aria-label="Mesurer">📏</button>
+    <div class="measure-card" id="measure-card" hidden>
+      <div id="measure-text"></div>
+      <div class="measure-actions">
+        <button id="plug-btn" class="primary small" hidden>Boucher ce trou</button>
+        <button id="measure-close" class="ghost-small">Terminer</button>
+      </div>
+    </div>
   </div>
 
   <nav class="tabs">
-    <button class="tab active" data-tab="dims">Cotes</button>
-    <button class="tab" data-tab="orient">Orienter</button>
+    <button class="tab active" data-tab="tools">Mallette</button>
+    <button class="tab" data-tab="dims">Cotes</button>
     <button class="tab" data-tab="export">Exporter</button>
   </nav>
 
   <div class="panels">
-    <!-- Onglet COTES -->
-    <div class="panel" id="panel-dims">
-      <table class="dims">
-        <thead><tr><th>Axe</th><th>Origine</th><th>Cote (mm)</th><th>%</th></tr></thead>
-        <tbody>
-          <tr data-axis="0"><td><b class="ax x">X</b> Largeur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
-          <tr data-axis="1"><td><b class="ax y">Y</b> Profondeur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
-          <tr data-axis="2"><td><b class="ax z">Z</b> Hauteur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
-        </tbody>
-      </table>
-      <button id="lock-btn" class="toggle on">🔒 Garder les proportions</button>
-      <p class="hint small" id="lock-hint">Cadenas fermé : si tu changes une cote, les autres suivent pour que la pièce ne se déforme pas.</p>
+    <!-- Onglet MALLETTE -->
+    <div class="panel" id="panel-tools">
+      <div class="toolbox">
+        <button data-add="box"><span>▢</span>Pavé</button>
+        <button data-add="cyl"><span>◯</span>Cylindre</button>
+        <button data-add="hole" class="sub"><span>⊙</span>Trou</button>
+        <button data-add="cone"><span>△</span>Cône</button>
+        <button data-add="sphere"><span>●</span>Sphère</button>
+        <label for="file-add"><span>⬢</span>Fichier</label>
+      </div>
+      <input type="file" id="file-add" hidden>
+
+      <h3>Formes de la pièce <small>(calculées de haut en bas)</small></h3>
+      <ol id="obj-list" class="obj-list"></ol>
+
+      <div class="jeu-box">
+        <div class="row-line">
+          <span>Jeu de la pièce</span>
+          <div class="num"><button data-jeu="-1">−</button><input id="jeu-input" inputmode="decimal"><button data-jeu="1">+</button></div>
+          <span class="unit">mm</span>
+        </div>
+        <p class="hint small">Le jeu est l'espace laissé pour que les pièces s'emboîtent. Il est ajouté automatiquement au diamètre et à la largeur des formes qui <b>creusent</b> (trous, logements). Exemple : trou de 5 + jeu de 0,2 → trou réel de 5,2 mm.</p>
+      </div>
+
       <div class="infos" id="infos"></div>
-      <button id="reset-scale" class="ghost-btn">Revenir à la taille d'origine</button>
     </div>
 
-    <!-- Onglet ORIENTER -->
-    <div class="panel" id="panel-orient" hidden>
-      <p class="hint">Fais tourner la pièce d'un quart de tour. Elle est toujours reposée à plat et centrée sur le plateau automatiquement.</p>
-      <div class="rot-grid">
-        <span><b class="ax x">X</b> bascule avant/arrière</span><button data-rot="0,-1">↶ −90°</button><button data-rot="0,1">↷ +90°</button>
-        <span><b class="ax y">Y</b> bascule gauche/droite</span><button data-rot="1,-1">↶ −90°</button><button data-rot="1,1">↷ +90°</button>
-        <span><b class="ax z">Z</b> pivote sur le plateau</span><button data-rot="2,-1">↶ −90°</button><button data-rot="2,1">↷ +90°</button>
-      </div>
-      <button id="reset-rot" class="ghost-btn">Revenir à l'orientation d'origine</button>
+    <!-- Onglet COTES (rempli par app.js selon la forme choisie) -->
+    <div class="panel" id="panel-dims" hidden>
+      <p id="dims-empty" class="hint">Choisis une forme : touche-la dans la vue 3D, ou dans la liste de l'onglet Mallette.</p>
+      <div id="dims-form"></div>
     </div>
 
     <!-- Onglet EXPORTER -->
