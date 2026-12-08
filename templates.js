@@ -355,7 +355,7 @@ TEMPLATES.supporttel = {
 // Ancien modèle « Plaque à incruster » (v0.9.0) devenu une option de la plaque prénom :
 // les projets déjà enregistrés continuent de s'ouvrir
 TEMPLATES.incruste = {
-  hidden: true, label: 'Plaque prénom', icon: TEMPLATES.plaque.icon, desc: TEMPLATES.plaque.desc,
+  hidden: true, label: 'Plaque prénom', toolLabel: 'Plaque à incruster', icon: '🔤', desc: TEMPLATES.plaque.desc,
   params: TEMPLATES.plaque.params,
   build: (v) => TEMPLATES.plaque.build({ ...defaults('plaque'), ...v, style: 'incruste' }),
 };
