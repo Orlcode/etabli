@@ -45,11 +45,12 @@ function makeCanvas(w, h) {
 
 // Renvoie les formes plates du texte, en mm, centrées sur (0,0).
 // size = hauteur d'une majuscule (en mm)
-export function textShapes(text, fontKey = 'classique', size = 10, bold = false) {
-  const key = JSON.stringify([text, fontKey, size, bold]);
+export function textShapes(text, fontKey = 'classique', size = 10, bold = false, grow = 0, italic = false) {
+  grow = grow > 0 ? grow : 0; // élargissement des lettres, en mm, de chaque côté (creux avec jeu)
+  const key = JSON.stringify([text, fontKey, size, bold, grow, !!italic]);
   if (cache.has(key)) return cache.get(key);
   const family = (FONTS.find((f) => f[0] === fontKey) || FONTS[2])[2];
-  const weight = bold ? 'bold' : 'normal';
+  const weight = `${italic ? 'italic ' : ''}${bold ? 'bold' : 'normal'}`; // vraie italique si la police en a une, sinon le navigateur penche les lettres
   const lines = String(text || '').split('\n').filter((l) => l.trim().length);
   if (!lines.length) return { shapes: [], width: 0, height: 0 };
 
@@ -68,7 +69,7 @@ export function textShapes(text, fontKey = 'classique', size = 10, bold = false)
   const ctx0 = makeCanvas(8, 8).getContext('2d');
   ctx0.font = `${weight} ${fontPx}px ${family}`;
   const metrics = lines.map((l) => ctx0.measureText(l));
-  const pad = Math.ceil(fontPx * 0.3) + 4;
+  const pad = Math.ceil(fontPx * 0.3) + 4 + Math.ceil(grow * k);
   const W = Math.ceil(Math.max(...metrics.map((m) => m.actualBoundingBoxLeft + m.actualBoundingBoxRight))) + pad * 2;
   const lineHpx = lineH * k;
   const H = Math.ceil(lineHpx * (lines.length - 1) + fontPx * 1.4) + pad * 2;
@@ -82,6 +83,10 @@ export function textShapes(text, fontKey = 'classique', size = 10, bold = false)
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'center';
   lines.forEach((l, i) => ctx.fillText(l, W / 2, pad + fontPx * 1.05 + i * lineHpx));
+  if (grow > 0) { // contour blanc tout autour : les lettres grossissent partout du même écart
+    ctx.strokeStyle = '#fff'; ctx.lineJoin = 'round'; ctx.lineWidth = 2 * grow * k;
+    lines.forEach((l, i) => ctx.strokeText(l, W / 2, pad + fontPx * 1.05 + i * lineHpx));
+  }
   const img = ctx.getImageData(0, 0, W, H).data;
   const val = (x, y) => (x < 0 || y < 0 || x >= W || y >= H ? 0 : img[(y * W + x) * 4]);
 

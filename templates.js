@@ -43,6 +43,7 @@ export const TEMPLATES = {
       { k: 'txt', label: 'Texte', kind: 'text', def: 'Prénom' },
       { k: 'font', label: 'Police', kind: 'font', def: 'ronde' },
       { k: 'bold', label: 'Lettres épaisses (gras)', kind: 'bool', def: true },
+      { k: 'italic', label: 'Italique (lettres penchées)', kind: 'bool', def: false },
       { k: 'shape', label: 'Forme', kind: 'select', def: 'feston', options: [['feston', 'Festonnée (vagues)'], ['rect', 'Rectangle arrondi'], ['oval', 'Ovale']] },
       { k: 'L', label: 'Longueur', def: 120, step: 5, help: 'Taille de la plaque de gauche à droite (sans les vagues).' },
       { k: 'W', label: 'Hauteur', def: 40, step: 5, help: 'Taille de la plaque de haut en bas (sans les vagues).' },
@@ -79,9 +80,54 @@ export const TEMPLATES = {
       }
       if (v.txt && v.txt.trim() && availW > 2 && availH > 2) {
         // Taille des lettres : la plus grande qui tient dans la place libre
-        const t = textShapes(v.txt, v.font, 10, v.bold);
+        const t = textShapes(v.txt, v.font, 10, v.bold, 0, v.italic);
         const S = t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
-        out.push({ key: 'lettres', type: 'text', name: 'Lettres', mode: 'add', part: v.c3, p: { S, H: v.relief }, f: { txt: v.txt, font: v.font, bold: v.bold }, pos: [0, 0, v.base + v.relief / 2] });
+        out.push({ key: 'lettres', type: 'text', name: 'Lettres', mode: 'add', part: v.c3, p: { S, H: v.relief }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, 0, v.base + v.relief / 2] });
+      }
+      return out;
+    },
+  },
+
+  // ------------------------------------------------------------------
+  incruste: {
+    label: 'Plaque à incruster',
+    icon: '🔤',
+    desc: 'Plaque lisse avec le prénom en creux léger ; les lettres sont générées à côté, à imprimer à part et à coller dans les creux.',
+    params: [
+      { k: 'txt', label: 'Texte', kind: 'text', def: 'Prénom' },
+      { k: 'font', label: 'Police', kind: 'font', def: 'ronde' },
+      { k: 'bold', label: 'Lettres épaisses (gras)', kind: 'bool', def: true },
+      { k: 'italic', label: 'Italique (lettres penchées)', kind: 'bool', def: false },
+      { k: 'shape', label: 'Forme', kind: 'select', def: 'rect', options: [['rect', 'Rectangle arrondi'], ['oval', 'Ovale']] },
+      { k: 'L', label: 'Longueur', def: 120, step: 5 },
+      { k: 'W', label: 'Hauteur', def: 40, step: 5 },
+      { k: 'base', label: 'Épaisseur de la plaque', def: 3, step: 0.5 },
+      { k: 'depth', label: 'Profondeur du creux', def: 1, step: 0.25, help: 'De combien les lettres s\'enfoncent dans la plaque : le guide de collage. Doit rester plus petit que l\'épaisseur de la plaque.' },
+      { k: 'jeu', label: 'Jeu autour des lettres', def: 0.2, step: 0.05, unit: 'mm', help: 'Le creux est plus grand que la lettre de ce nombre de mm de chaque côté, pour qu\'elle rentre malgré l\'imprécision de l\'impression. 0 = creux juste à la taille.' },
+      { k: 'tl', label: 'Épaisseur des lettres à coller', def: 0.8, step: 0.1, help: 'Un peu moins que la profondeur du creux : la lettre collée reste légèrement en retrait.' },
+      { k: 'r', label: 'Arrondi des coins', def: 6, step: 1 },
+      { k: 'margin', label: 'Marge autour du texte', def: 6, step: 1, help: 'Espace libre entre les lettres et le bord. La taille des lettres s\'ajuste toute seule.' },
+      { k: 'space', label: 'Écart plaque / lettres à coller', def: 10, step: 1, help: 'Distance entre la plaque et la rangée de lettres à imprimer à part.' },
+      { k: 'c1', label: 'Couleur de la plaque', kind: 'color', def: 0 },
+      { k: 'c2', label: 'Couleur des lettres', kind: 'color', def: 2 },
+    ],
+    build(v) {
+      const out = [];
+      const base = Math.max(0.4, v.base);
+      const depth = Math.min(Math.max(0.2, v.depth), base - 0.2);
+      const tl = Math.max(0.2, v.tl);
+      const jeu = Math.max(0, v.jeu);
+      out.push({ key: 'plaque', type: 'plate', name: 'Plaque', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: base, r: v.r, fw: 0, wave: 0 }, f: { shape: v.shape === 'oval' ? 'oval' : 'rect' }, pos: [0, 0, base / 2] });
+      if (v.txt && v.txt.trim()) {
+        const availW = v.L - 2 * v.margin - 2 * jeu, availH = v.W - 2 * v.margin - 2 * jeu;
+        if (availW > 2 && availH > 2) {
+          const t = textShapes(v.txt, v.font, 10, v.bold, 0, v.italic);
+          const S = t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
+          const hh = depth + 0.4; // le creux dépasse un peu du dessus : coupe nette
+          out.push({ key: 'creux', type: 'text', name: 'Creux des lettres', mode: 'sub', useJeu: false, part: 0, p: { S, H: hh, G: jeu }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, 0, r2(base - depth + hh / 2)] });
+          const th = textShapes(v.txt, v.font, S, v.bold, 0, v.italic).height;
+          out.push({ key: 'lettres', type: 'text', name: 'Lettres à coller', mode: 'add', part: v.c2, p: { S, H: tl, G: 0 }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, r2(-(v.W / 2 + v.space + th / 2)), r2(tl / 2)] });
+        }
       }
       return out;
     },

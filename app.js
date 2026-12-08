@@ -29,7 +29,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.8.2';
+export const VERSION = '0.9.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -1297,7 +1297,7 @@ function numRow(label, value, unit, step, onSet, formula = null, onFormula = nul
     el('div', { class: 'num' }, btn('−', -1), input, btn('+', 1)), el('span', { class: 'unit', textContent: unit }));
 }
 
-const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave', 'Hh', 'T']); // cotes qui peuvent valoir 0
+const MIN_ZERO = new Set(['G', 'r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave', 'Hh', 'T']); // cotes qui peuvent valoir 0
 
 // Une cote de dimension est-elle possible ? Renvoie un message d'erreur, ou null.
 // (Sert pour les cotes tapées, celles calculées par formule et les modèles.)

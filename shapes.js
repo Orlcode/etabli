@@ -53,9 +53,9 @@ export const SHAPES = {
   },
   text: {
     label: 'Texte', icon: 'A',
-    params: [['S', 'Hauteur des lettres', 10], ['H', 'Épaisseur (relief)', 2]],
+    params: [['S', 'Hauteur des lettres', 10], ['H', 'Épaisseur (relief)', 2], ['G', 'Élargissement des lettres (jeu)', 0]],
     // Réglages qui ne sont pas des nombres
-    fields: [['txt', 'Texte', 'text', 'Texte'], ['font', 'Police', 'font', 'classique'], ['bold', 'Gras', 'bool', false]],
+    fields: [['txt', 'Texte', 'text', 'Texte'], ['font', 'Police', 'font', 'classique'], ['bold', 'Gras', 'bool', false], ['italic', 'Italique', 'bool', false]],
   },
   prism: {
     label: 'Prisme', icon: '⬡',
@@ -311,7 +311,7 @@ function makeMesh({ L, l, H }, base) {
 // Texte en relief (les contours viennent de text.js)
 function makeText(p, f) {
   const b = new Builder();
-  const { shapes } = textShapes(f.txt, f.font, p.S, f.bold);
+  const { shapes } = textShapes(f.txt, f.font, p.S, f.bold, p.G, f.italic);
   if (!shapes.length) throw new Error('Texte vide.');
   extrudeShapes(b, shapes, -p.H / 2, p.H / 2);
   return b.done();
@@ -947,7 +947,7 @@ export function nominalSize(obj) {
   const p = obj.p;
   switch (obj.type) {
     case 'box': case 'mesh': case 'plate': return [p.L, p.l, p.H];
-    case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold); return [t.width, t.height, p.H]; }
+    case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold, 0, f.italic); return [t.width, t.height, p.H]; }
     case 'sketch': { const f = { ...defaultFields('sketch'), ...(obj.f || {}) }; const xs = (f.pts || []).map((q) => q[0]), ys = (f.pts || []).map((q) => q[1]); const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys); if (f.op === 'revolve') { const d = 2 * Math.max(...xs); return [d, d, h]; } return [w, h, p.H]; }
     case 'cyl': case 'sphere': case 'thread': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }

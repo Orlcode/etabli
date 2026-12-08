@@ -33,7 +33,7 @@ function recut(input, TOL) {
   function onEdge(a, b) {
     const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     const L2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    if (L2 < 4 * TOL * TOL) return null;
+    if (L2 < 4e-8) return null;
     const L = Math.sqrt(L2);
     const steps = Math.max(1, Math.ceil(L / (CELL / 2)));
     const cells = new Set();
@@ -49,7 +49,7 @@ function recut(input, TOL) {
       for (const p of l) {
         const w0 = p[0] - a[0], w1 = p[1] - a[1], w2 = p[2] - a[2];
         const u = (w0 * d[0] + w1 * d[1] + w2 * d[2]) / L2;
-        if (u * L <= TOL || (1 - u) * L <= TOL) continue; // trop près d'une extrémité
+        if (u * L <= 1e-4 || (1 - u) * L <= 1e-4) continue; // trop près d'une extrémité
         if (Math.hypot(w0 - u * d[0], w1 - u * d[1], w2 - u * d[2]) > TOL) continue;
         (out || (out = [])).push([u, p]);
       }
@@ -81,6 +81,12 @@ function recut(input, TOL) {
   let changed = false;
   for (let t = 0; t < tris.length; t += 9) {
     const a = [tris[t], tris[t + 1], tris[t + 2]], b = [tris[t + 3], tris[t + 4], tris[t + 5]], c = [tris[t + 6], tris[t + 7], tris[t + 8]];
+    // triangle plat (les trois sommets presque alignés, épaisseur < 0,0001 mm) : on l'abandonne ;
+    // ses voisins sont ensuite recoupés au sommet du milieu, ce qui referme la surface
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    const longest = Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz), Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]));
+    if (longest > 0 && area2 / longest < 1e-4) { changed = true; continue; }
     const ea = onEdge(a, b), eb = onEdge(b, c), ec = onEdge(c, a);
     if (!ea && !eb && !ec) { res.push(...tris.subarray(t, t + 9)); continue; }
     changed = true;
@@ -133,7 +139,19 @@ function weldOpen(tris, V) {
     const r = rep.get(`${Math.round(tris[i] * q)},${Math.round(tris[i + 1] * q)},${Math.round(tris[i + 2] * q)}`);
     out[i] = r ? r[0] : tris[i]; out[i + 1] = r ? r[1] : tris[i + 1]; out[i + 2] = r ? r[2] : tris[i + 2];
   }
-  // triangles sans surface (deux sommets confondus) : abandonnés
+  return dedupe(out);
+}
+
+// Triangles sans surface (deux sommets confondus) et triangles en double : un seul si même sens,
+// aucun si sens contraires (face repliée sur elle-même, cachée dans la pièce)
+function isFlat(a, t) {
+  const ux = a[t + 3] - a[t], uy = a[t + 4] - a[t + 1], uz = a[t + 5] - a[t + 2], vx = a[t + 6] - a[t], vy = a[t + 7] - a[t + 1], vz = a[t + 8] - a[t + 2];
+  const area2 = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  const longest = Math.max(Math.hypot(ux, uy, uz), Math.hypot(vx, vy, vz), Math.hypot(a[t + 6] - a[t + 3], a[t + 7] - a[t + 4], a[t + 8] - a[t + 5]));
+  return longest > 0 && area2 / longest < 1e-4;
+}
+
+function dedupe(out) {
   // (deux triangles identiques : un seul si même sens ; aucun si sens contraires, c'est une face cachée)
   const tri = new Map(); // triplet de sommets trié → { idx, sens }
   const drop = new Set();
@@ -158,13 +176,23 @@ function weldOpen(tris, V) {
   return Float32Array.from(kept);
 }
 
+// recoupe + nettoyage, répétés tant que le nettoyage change quelque chose
+function settle(tris, tol) {
+  for (let k = 0; k < 4; k++) {
+    const n = tris.length;
+    tris = dedupe(recut(tris, tol));
+    if (tris.length === n) break;
+  }
+  return tris;
+}
+
 export function healTJunctions(input) {
-  let tris = recut(input, TOL);
+  let tris = settle(input, TOL);
   // s'il reste des arêtes ouvertes ou en trop : on soude les miettes, puis on recoupe (8 passes au plus)
   for (let pass = 0; pass < 8; pass++) {
     const V = openVertices(tris);
     if (V.size === 0) break;
-    tris = recut(weldOpen(tris, V), 2 * WELD);
+    tris = settle(weldOpen(tris, V), 1.5 * WELD * 2 ** Math.min(pass, 0)); // tolérance qui grandit si ça résiste
   }
   return tris;
 }
