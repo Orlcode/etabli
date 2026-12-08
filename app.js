@@ -26,7 +26,7 @@ import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.7.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -649,6 +649,90 @@ function alignSection(o) {
 }
 
 // =====================================================================
+//  GROUPES (v0.7) : plusieurs formes qui se déplacent / tournent / se copient ensemble
+// =====================================================================
+// Un groupe = les formes qui portent le même nom de groupe (o.group).
+const groupMembers = (p, name) => p.objects.filter((x) => name && x.group === name && !x.tpl);
+
+function groupBox(members) {
+  const b = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  for (const m of members) {
+    const x = boxOf(m);
+    for (let k = 0; k < 3; k++) { b.min[k] = Math.min(b.min[k], x.min[k]); b.max[k] = Math.max(b.max[k], x.max[k]); }
+  }
+  return b;
+}
+
+function dropFormulas(t, keys) {
+  if (!t.ex) return;
+  for (const k of keys) delete t.ex[k];
+  if (!Object.keys(t.ex).length) delete t.ex;
+}
+
+function groupSection(o) {
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Groupe' }));
+  const names = [...new Set(state.project.objects.filter((x) => x.group).map((x) => x.group))];
+  const input = el('input', { value: o.group || '', placeholder: 'Nom du groupe (vide = aucun)', 'aria-label': 'Nom du groupe' });
+  input.setAttribute('list', 'group-names');
+  const dl = el('datalist', { id: 'group-names' }, ...names.map((n) => el('option', { value: n })));
+  input.addEventListener('change', () => change((p) => { const t = find(p, o.id); const v = input.value.trim(); if (v) t.group = v; else delete t.group; }));
+  sec.append(input, dl);
+  const members = groupMembers(state.project, o.group);
+  if (!o.group) {
+    sec.append(el('p', { class: 'hint small', textContent: 'Donne le même nom de groupe à plusieurs formes (ex. « Pied ») : tu pourras alors les déplacer, les tourner, les copier ou les supprimer ensemble.' }));
+    return sec;
+  }
+  sec.append(el('p', { class: 'hint small', textContent: `Groupe « ${o.group} » : ${members.length} forme${members.length > 1 ? 's' : ''} (${members.map((m) => m.name).join(', ')}).` }));
+  // Déplacer
+  const d = [0, 0, 0];
+  const row = el('div', { class: 'align-row group-move' });
+  ['X', 'Y', 'Z'].forEach((ax, i) => {
+    const inp = el('input', { type: 'text', inputMode: 'decimal', value: '0', 'aria-label': `Décalage ${ax}` });
+    inp.addEventListener('change', () => { const v = parseFloat(inp.value.replace(',', '.')); d[i] = Number.isFinite(v) ? v : 0; inp.value = fmt(d[i]); });
+    row.append(el('label', { class: 'mini-field' }, el('span', { textContent: ax }), inp));
+  });
+  sec.append(row);
+  sec.append(el('button', { class: 'ghost-btn', textContent: 'Déplacer le groupe de ce décalage (mm)', onclick: () => {
+    if (!d.some((v) => v)) return toast('Tape un décalage en X, Y ou Z (Entrée), puis touche ce bouton.', true);
+    change((p) => { for (const m of groupMembers(p, o.group)) { for (let i = 0; i < 3; i++) m.pos[i] = round2(m.pos[i] + d[i]); dropFormulas(m, ['pos.0', 'pos.1', 'pos.2']); } });
+  } }));
+  // Tourner
+  const turn = (deg) => () => {
+    const ms = groupMembers(state.project, o.group);
+    if (ms.some((m) => (m.rep && m.rep.type !== 'none') || (m.sym && Object.keys(m.sym).length))) return toast('Un groupe avec une répétition ou une symétrie ne peut pas être tourné (les copies ne suivraient pas).', true);
+    let b; try { b = groupBox(ms); } catch (e) { return toast(e.message, true); }
+    const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2, a = (deg * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+    change((p) => {
+      for (const m of groupMembers(p, o.group)) {
+        const x = m.pos[0] - cx, y = m.pos[1] - cy;
+        m.pos[0] = round2(cx + x * c - y * sn); m.pos[1] = round2(cy + x * sn + y * c);
+        m.rot[2] = normAngle(m.rot[2] + deg); // Rz(deg) · Rz · Ry · Rx = Rz(rz + deg) · Ry · Rx
+        dropFormulas(m, ['pos.0', 'pos.1', 'rot.2']);
+      }
+    });
+  };
+  sec.append(el('div', { class: 'btn-row' },
+    el('button', { textContent: '⟲ Tourner de 90°', onclick: turn(90) }),
+    el('button', { textContent: '⟳ Tourner de −90°', onclick: turn(-90) })));
+  // Copier / supprimer
+  sec.append(el('div', { class: 'btn-row' },
+    el('button', { textContent: 'Dupliquer le groupe', onclick: () => {
+      const ms = groupMembers(state.project, o.group);
+      let b; try { b = groupBox(ms); } catch (e) { return toast(e.message, true); }
+      const shift = round2(b.max[0] - b.min[0] + 5), name = `${o.group} (copie)`;
+      const copies = ms.map((m) => { const c = JSON.parse(JSON.stringify(m)); c.id = uid(); c.group = name; c.pos[0] = round2(c.pos[0] + shift); dropFormulas(c, ['pos.0']); return c; });
+      change((p) => p.objects.push(...copies));
+      select(copies[0].id);
+    } }),
+    el('button', { class: 'danger', textContent: 'Supprimer le groupe', onclick: () => {
+      if (!confirm(`Supprimer les ${members.length} formes du groupe « ${o.group} » ?`)) return;
+      change((p) => { p.objects = p.objects.filter((x) => x.group !== o.group || x.tpl); });
+      state.selected = null; renderObjList(); renderDims(); updateGhost(); selectTab('tools');
+    } })));
+  return sec;
+}
+
+// =====================================================================
 //  CALCUL DE LA PIÈCE (en arrière-plan)
 // =====================================================================
 let worker = null;
@@ -813,7 +897,7 @@ function renderObjList() {
     const copies = (o.rep && o.rep.type !== 'none') || (o.sym && Object.keys(o.sym).length) ? ` · ×${expand(o).length}` : '';
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
       el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' }),
-      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + copies })),
+      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + copies + (o.group ? ` · ▣ ${o.group}` : '') })),
       el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : MODE_LABEL[o.mode] }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
     if (sel) {
@@ -956,6 +1040,7 @@ function renderDims() {
     el('button', { textContent: 'Centrer en X / Y', onclick: () => change((p) => { const t = find(p, o.id); t.pos[0] = 0; t.pos[1] = 0; }) })));
   form.append(pos);
   form.append(alignSection(o));
+  form.append(groupSection(o));
 
   // Rotation
   const rot = el('div', { class: 'section' }, el('h4', { textContent: 'Rotation' }));

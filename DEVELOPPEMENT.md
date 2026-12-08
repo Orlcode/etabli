@@ -94,7 +94,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 # Variables possibles : ETABLI_URL (défaut http://localhost:8767/), ETABLI_OUT (défaut /tmp/etabli-tests)
 ```
 
-`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
+`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages ; `test_v7.py` l'alignement ; `test_v71.py` les groupes. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
 
 ## Historique des versions
 
@@ -113,6 +113,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.6 | **Filetages** : forme « Filetage » (vis) et « Taraudage » (écrou), pas, longueur, nombre de tours, 1 à 4 filets, sens droite/gauche, profil métrique 60° ou trapèze 30°, chanfrein d'entrée, boutons M3 à M30 |
 | 0.6.1 | Correctif : les boutons de tailles M3–M30 étaient des carrés blancs illisibles (bouton sans style de base) |
 | 0.7.0 | **Alignement** : dans Cotes, caler la forme choisie sur une autre forme (ou sur toute la pièce) : début / centre / fin, ou « juste avant / après » (posée contre) sur X, Y, Z |
+| 0.7.1 | **Groupes** : donner le même nom de groupe à plusieurs formes (champ `group`) pour les déplacer, tourner de ±90° (autour de Z, centre du groupe), dupliquer ou supprimer ensemble |
 
 ## Idées en attente (proposées, pas encore faites)
 

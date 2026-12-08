@@ -6,7 +6,7 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.7.0)
+## Fonctions (v0.7.1)
 
 **Modèles prêts à remplir** (onglet « Modèle ») :
 - **Plaque prénom** : texte en relief (polices du téléphone), forme festonnée / rectangle / ovale, cadre, trous de fixation, 3 couleurs (cadre, fond, lettres).
@@ -21,6 +21,7 @@ Lien : https://orlcode.github.io/etabli/
 - **Trou de vis** M2 à M8 : passage, fraisé (90°), lamé, logement d'écrou hexagonal, insert laiton à chaud, taraudé. Les diamètres viennent d'un tableau (`SCREWS` dans `shapes.js`), le jeu de la pièce s'y ajoute. Bouton pour mettre la tête en haut ou en bas.
 - **Filetage** (vis) et **Taraudage** (écrou) : Ø extérieur, pas, longueur, nombre de tours, 1 à 4 filets, sens droite ou gauche, profil métrique 60° ou trapèze 30°, chanfrein d'entrée ; boutons M3 à M30. Pour une vis et un écrou imprimés : mêmes Ø, pas et profil, et un jeu de 0,3 à 0,4 mm.
 - **Alignement** : dans l'onglet Cotes, « Aligner sur une autre forme » cale la forme choisie sur une autre (ou sur toute la pièce) : début, centre, fin, ou juste contre elle (ex. posée dessus), axe par axe.
+- **Groupes** : donne le même nom de groupe à plusieurs formes (onglet Cotes) pour les déplacer, les tourner de 90°, les dupliquer ou les supprimer ensemble.
 - **Répétition** : en grille (X, Y et Z, une seule ligne = réseau linéaire) ou en cercle (nombre, rayon, angle total : tour complet ou arc).
 - **Symétrie (miroir)** par le plan X, Y et/ou Z, à la position choisie ; la copie retournée suit l'original.
 - **Corbeille rapide** : quand une forme est choisie dans la vue 3D, un bouton 🗑 apparaît à côté d'elle pour la supprimer (↶ pour annuler).
