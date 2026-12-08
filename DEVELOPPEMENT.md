@@ -123,6 +123,6 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 
 ## Publication
 
-- Claude peut publier directement : commit + push sur `main` (ou une branche + pull request à fusionner).
+- **Règle d'Aurel (déc. 2026) : plus de pull requests.** Après avoir lancé tous les tests, Claude pousse directement sur `main`.
 - GitHub Pages met le site à jour en 1–2 minutes ; les téléphones récupèrent la version à la prochaine ouverture
   avec réseau, et elle s'active au retour à la liste des projets.
