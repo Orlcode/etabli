@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#1c1e22">
+  <!-- Appli privée : on demande aux moteurs de recherche de ne pas la référencer -->
+  <meta name="robots" content="noindex, nofollow">
   <meta name="description" content="Établi 3D : créer des pièces simples et modifier des fichiers STL / 3MF sur téléphone, même hors ligne.">
   <title>Établi 3D</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -30,6 +32,7 @@
     <h2>Modèles prêts à remplir</h2>
     <div class="templates">
       <button data-template="plaque"><span>🏷</span><b>Plaque prénom</b><small>Texte en relief, cadre festonné, 1 ou 3 couleurs</small></button>
+      <button data-template="boite"><span>📦</span><b>Boîte avec couvercle</b><small>Couvercle à rebord qui s'emboîte</small></button>
       <button data-template="support"><span>🔧</span><b>Support à outils</b><small>Rangée de trous, diamètres gravés</small></button>
     </div>
 
@@ -112,6 +115,12 @@
           <span class="unit">mm</span>
         </div>
         <p class="hint small">Le jeu est l'espace laissé pour que les pièces s'emboîtent. Il est ajouté automatiquement au diamètre et à la largeur des formes qui <b>creusent</b> (trous, logements). Exemple : trou de 5 + jeu de 0,2 → trou réel de 5,2 mm.</p>
+      </div>
+
+      <div class="jeu-box">
+        <h3 style="margin-top:0">Cotes nommées</h3>
+        <p class="hint small">Donne un nom à une cote (ex. <b>epaisseur = 3</b>), puis tape <b>=epaisseur*2</b> dans n'importe quelle case de l'onglet Cotes. Si tu changes la cote nommée, tout ce qui l'utilise se recalcule.</p>
+        <div id="vars-box"></div>
       </div>
 
       <div class="infos" id="infos"></div>

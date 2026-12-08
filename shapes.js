@@ -28,11 +28,15 @@ import { textShapes } from './text.js';
 export const SHAPES = {
   box: {
     label: 'Pavé', icon: '▢',
-    params: [['L', 'Longueur (X)', 40], ['l', 'Largeur (Y)', 20], ['H', 'Hauteur (Z)', 10], ['r', 'Arrondi des angles', 0]],
+    params: [['L', 'Longueur (X)', 40], ['l', 'Largeur (Y)', 20], ['H', 'Hauteur (Z)', 10], ['r', 'Arrondi des angles', 0],
+      ['c', 'Bord du dessus (0 = vif)', 0], ['cb', 'Bord du dessous (0 = vif)', 0]],
+    fields: [['edge', 'Type de bord', 'select', 'chamfer', [['chamfer', 'Chanfrein (biseau)'], ['fillet', 'Arrondi (congé)']]]],
   },
   cyl: {
     label: 'Cylindre', icon: '◯',
-    params: [['D', 'Diamètre', 20], ['H', 'Hauteur', 10], ['Di', 'Ø intérieur (0 = plein)', 0]],
+    params: [['D', 'Diamètre', 20], ['H', 'Hauteur', 10], ['Di', 'Ø intérieur (0 = plein)', 0],
+      ['c', 'Bord du dessus (0 = vif)', 0], ['cb', 'Bord du dessous (0 = vif)', 0]],
+    fields: [['edge', 'Type de bord', 'select', 'chamfer', [['chamfer', 'Chanfrein (biseau)'], ['fillet', 'Arrondi (congé)']]]],
   },
   cone: {
     label: 'Cône', icon: '△',
@@ -124,19 +128,91 @@ function roundedRect(L, l, r) {
   return pts;
 }
 
+// Rectangle arrondi avec TOUJOURS le même nombre de points (q par coin),
+// même si le rayon vaut 0 : indispensable pour relier deux étages d'un
+// bord chanfreiné ou arrondi point par point.
+function roundedRectFixed(L, l, r, q) {
+  r = Math.max(0, Math.min(r, L / 2 - 1e-4, l / 2 - 1e-4));
+  const pts = [];
+  const corners = [[L / 2 - r, -l / 2 + r, -90], [L / 2 - r, l / 2 - r, 0], [-L / 2 + r, l / 2 - r, 90], [-L / 2 + r, -l / 2 + r, 180]];
+  for (const [cx, cy, a0] of corners)
+    for (let i = 0; i <= q; i++) {
+      const a = ((a0 + (90 * i) / q) * Math.PI) / 180;
+      pts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+    }
+  return pts;
+}
+
+// Les « étages » d'une forme à bords travaillés : pour chaque étage, de
+// combien le contour rentre (inset) et à quelle hauteur (z).
+//  - chanfrein : une ligne droite (biseau à 45°)
+//  - arrondi   : un quart de cercle découpé en petites marches
+function edgeRings(H, c, cb, kind) {
+  const z0 = -H / 2, z1 = H / 2;
+  const steps = kind === 'fillet' ? 8 : 1;
+  const rings = [];
+  if (cb > 0) {
+    for (let k = 0; k <= steps; k++) {
+      const t = (k / steps) * (Math.PI / 2);
+      rings.push(kind === 'fillet' ? [cb * (1 - Math.sin(t)), z0 + cb * (1 - Math.cos(t))] : [cb * (1 - k), z0 + cb * k]);
+    }
+  } else rings.push([0, z0]);
+  if (c > 0) {
+    for (let k = 0; k <= steps; k++) {
+      const t = (k / steps) * (Math.PI / 2);
+      const ring = kind === 'fillet' ? [c * (1 - Math.cos(t)), z1 - c + c * Math.sin(t)] : [c * k, z1 - c + c * k];
+      if (k === 0 && rings.length && Math.abs(rings[rings.length - 1][1] - ring[1]) < 1e-6) continue;
+      rings.push(ring);
+    }
+  } else rings.push([0, z1]);
+  return rings;
+}
+
+// Relie les étages : fond, murs entre chaque étage, dessus
+function loft(b, outlineAt, rings) {
+  const loops = rings.map(([inset, z]) => outlineAt(inset).map(([x, y]) => [x, y, z]));
+  b.add(loops[0].slice().reverse());
+  b.add(loops[loops.length - 1]);
+  for (let k = 0; k < loops.length - 1; k++) {
+    const A = loops[k], B = loops[k + 1], n = A.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      b.add([A[i], A[j], B[j], B[i]]);
+    }
+  }
+}
+
+// Limite les bords pour qu'ils restent possibles (pas plus que la forme)
+function clampEdges(p, half) {
+  let c = Math.max(0, p.c || 0), cb = Math.max(0, p.cb || 0);
+  c = Math.min(c, half - 0.05, p.H * 0.98);
+  cb = Math.min(cb, half - 0.05, p.H * 0.98 - c);
+  return [Math.max(0, c), Math.max(0, cb)];
+}
+
 // --- Les formes (fabriquées centrées sur l'origine) -------------------
-function makeBox({ L, l, H, r }) {
+function makeBox(p, f = {}) {
+  const { L, l, H, r } = p;
   const b = new Builder();
-  extrude(b, roundedRect(L, l, r || 0), -H / 2, H / 2);
+  const [c, cb] = clampEdges(p, Math.min(L, l) / 2);
+  if (!(c > 0) && !(cb > 0)) {
+    extrude(b, roundedRect(L, l, r || 0), -H / 2, H / 2);
+    return b.done();
+  }
+  const q = Math.max(2, segments(2 * Math.max(r || 0, c, cb, 1)) / 4);
+  loft(b, (i) => roundedRectFixed(L - 2 * i, l - 2 * i, (r || 0) - i, q), edgeRings(H, c, cb, f.edge));
   return b.done();
 }
 
-function makeCyl({ D, H, Di }) {
+function makeCyl(p, f = {}) {
+  const { D, H, Di } = p;
   const b = new Builder();
   const n = segments(D);
   const outer = circle(D / 2, n);
   if (!(Di > 0) || Di >= D - 0.01) {
-    extrude(b, outer, -H / 2, H / 2);
+    const [c, cb] = clampEdges(p, D / 2);
+    if (c > 0 || cb > 0) loft(b, (i) => circle(D / 2 - i, n), edgeRings(H, c, cb, f.edge));
+    else extrude(b, outer, -H / 2, H / 2);
     return b.done();
   }
   // Tube : un anneau en haut et en bas, un mur extérieur et un mur intérieur
@@ -296,14 +372,17 @@ export function effectiveParams(obj, jeu) {
 // meshes : Map(id → {tris, size, center}) pour les objets « Fichier ».
 export function buildShape(obj, jeu, meshes) {
   const p = effectiveParams(obj, jeu);
+  // Réglages non numériques : les anciennes formes n'en ont pas toujours
+  // (ou pas tous) → on complète avec les valeurs par défaut.
+  const f = SHAPES[obj.type] ? { ...defaultFields(obj.type), ...(obj.f || {}) } : {};
   let poly;
   switch (obj.type) {
-    case 'box': poly = makeBox(p); break;
-    case 'cyl': poly = makeCyl(p); break;
+    case 'box': poly = makeBox(p, f); break;
+    case 'cyl': poly = makeCyl(p, f); break;
     case 'cone': poly = makeCone(p); break;
     case 'sphere': poly = makeSphere(p); break;
-    case 'text': poly = makeText(p, obj.f || defaultFields('text')); break;
-    case 'plate': poly = makePlate(p, obj.f || defaultFields('plate')); break;
+    case 'text': poly = makeText(p, f); break;
+    case 'plate': poly = makePlate(p, f); break;
     case 'mesh': {
       const base = meshes.get(obj.meshId);
       if (!base) throw new Error('Fichier de la forme introuvable.');
@@ -358,7 +437,7 @@ export function nominalSize(obj) {
   const p = obj.p;
   switch (obj.type) {
     case 'box': case 'mesh': case 'plate': return [p.L, p.l, p.H];
-    case 'text': { const t = textShapes(obj.f.txt, obj.f.font, p.S, obj.f.bold); return [t.width, t.height, p.H]; }
+    case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold); return [t.width, t.height, p.H]; }
     case 'cyl': case 'sphere': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
     default: return [0, 0, 0];

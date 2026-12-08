@@ -324,6 +324,9 @@ export class Viewer {
     let last = null;
     let lastTap = 0;
     let down = null; // pour reconnaître un simple appui (sans glisser)
+    let dragging = false; // le doigt déplace une forme (au lieu de tourner la vue)
+    let dragStill = true; // le doigt n'a pas encore vraiment bougé (moins de 8 px)
+    let dragT0 = 0; // moment où le doigt s'est posé
 
     const snapshot = () => {
       const a = [...pts.values()];
@@ -341,14 +344,29 @@ export class Viewer {
         if (now - lastTap < 300) this.frame();
         lastTap = now;
         down = { x: e.clientX, y: e.clientY, t: now };
-      } else down = null;
+        dragT0 = now;
+        dragging = e.button === 0 && !e.shiftKey && !!this.onDragStart && this.onDragStart(e.clientX, e.clientY);
+      } else {
+        // Un 2e doigt se pose : c'est un pincement (zoom), pas un déplacement.
+        // Si le 1er doigt venait juste de se poser sur la forme, on l'annule
+        // (la forme revient à sa place) ; sinon on garde le déplacement fait.
+        if (dragging) { dragging = false; this.onDragEnd?.(Date.now() - dragT0 < 500); }
+        down = null;
+      }
+      dragStill = true;
     });
 
     c.addEventListener('pointermove', (e) => {
       if (!pts.has(e.pointerId)) return;
       const p = pts.get(e.pointerId);
       p.x = e.clientX; p.y = e.clientY;
-      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) down = null;
+      if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) { down = null; dragStill = false; }
+      if (dragging) {
+        // Un petit tremblement du doigt pendant un simple appui ne doit pas
+        // déplacer la forme : on attend que le doigt ait bougé de plus de 8 px.
+        if (!dragStill) this.onDragMove?.(e.clientX, e.clientY);
+        return;
+      }
       const now = snapshot();
       const dx = now.x - last.x, dy = now.y - last.y;
       if (pts.size >= 2) {
@@ -369,6 +387,8 @@ export class Viewer {
         this.onTap(e.clientX, e.clientY);
       }
       down = null;
+      // pointercancel = le téléphone a interrompu le geste : on annule le déplacement
+      if (dragging) { dragging = false; this.onDragEnd?.(e.type === 'pointercancel'); }
       pts.delete(e.pointerId);
       last = pts.size ? snapshot() : null;
     };

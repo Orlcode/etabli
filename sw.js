@@ -10,7 +10,7 @@
 //  version et effacera l'ancienne copie.
 // =====================================================================
 
-const VERSION = 'etabli-v0.3.0';
+const VERSION = 'etabli-v0.4.0';
 const FILES = [
   './',
   './index.html',
@@ -31,6 +31,7 @@ const FILES = [
   './polygon.js',
   './text.js',
   './templates.js',
+  './expr.js',
   './icon-192.png',
   './icon-512.png',
   './icon-maskable-512.png',

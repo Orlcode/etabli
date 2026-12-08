@@ -1,0 +1,3 @@
+# Appli privée : merci de ne pas référencer ce site
+User-agent: *
+Disallow: /

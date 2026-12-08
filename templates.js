@@ -116,6 +116,41 @@ export const TEMPLATES = {
   },
 };
 
+// ----------------------------------------------------------------------
+TEMPLATES.boite = {
+  label: 'Boîte avec couvercle',
+  icon: '📦',
+  desc: 'Boîte et couvercle à rebord qui s\'emboîte. Les deux sont imprimés côte à côte, couvercle à l\'envers.',
+  params: [
+    { k: 'L', label: 'Longueur extérieure', def: 80, step: 5 },
+    { k: 'W', label: 'Largeur extérieure', def: 60, step: 5 },
+    { k: 'H', label: 'Hauteur de la boîte', def: 40, step: 5, help: 'Sans le couvercle.' },
+    { k: 'wall', label: 'Épaisseur des parois', def: 2, step: 0.4, help: 'Idéalement un multiple de la largeur de ligne (0,4 ou 0,45 mm).' },
+    { k: 'floor', label: 'Épaisseur du fond', def: 2, step: 0.2 },
+    { k: 'r', label: 'Arrondi des angles', def: 4, step: 1 },
+    { k: 'lidT', label: 'Épaisseur du couvercle', def: 2, step: 0.2 },
+    { k: 'lip', label: 'Hauteur du rebord', def: 6, step: 1, help: 'Partie du couvercle qui rentre dans la boîte.' },
+    { k: 'fit', label: 'Jeu du couvercle', def: 0.3, step: 0.05, help: 'Espace entre le rebord et la paroi. Plus grand = couvercle plus libre ; plus petit = plus serré.' },
+    { k: 'c1', label: 'Couleur de la boîte', kind: 'color', def: 0 },
+    { k: 'c2', label: 'Couleur du couvercle', kind: 'color', def: 4 },
+  ],
+  build(v) {
+    const gap = 10;
+    const bx = -(v.L / 2 + gap / 2), lx = v.L / 2 + gap / 2;
+    const inL = v.L - 2 * v.wall, inW = v.W - 2 * v.wall;
+    const lipL = r2(inL - 2 * v.fit), lipW = r2(inW - 2 * v.fit);
+    const hin = v.H - v.floor + 1;
+    const lipHole = v.lip + 1;
+    return [
+      { key: 'boite', type: 'box', name: 'Boîte', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: v.H, r: v.r, c: 0, cb: 0.4 }, f: { edge: 'chamfer' }, pos: [r2(bx), 0, v.H / 2] },
+      { key: 'vide', type: 'box', name: 'Intérieur', mode: 'sub', part: 0, useJeu: false, p: { L: r2(inL), l: r2(inW), H: r2(hin), r: Math.max(0.5, v.r - v.wall) }, pos: [r2(bx), 0, r2(v.floor + hin / 2)] },
+      { key: 'dessus', type: 'box', name: 'Couvercle', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: v.lidT, r: v.r, c: 0, cb: 0.4 }, f: { edge: 'chamfer' }, pos: [r2(lx), 0, v.lidT / 2] },
+      { key: 'rebord', type: 'box', name: 'Rebord', mode: 'add', part: v.c2, p: { L: lipL, l: lipW, H: v.lip, r: Math.max(0.5, v.r - v.wall - v.fit) }, pos: [r2(lx), 0, r2(v.lidT + v.lip / 2)] },
+      { key: 'creux', type: 'box', name: 'Creux du rebord', mode: 'sub', part: 0, useJeu: false, p: { L: r2(lipL - 2 * v.wall), l: r2(lipW - 2 * v.wall), H: lipHole, r: Math.max(0.5, v.r - 2 * v.wall - v.fit) }, pos: [r2(lx), 0, r2(v.lidT + 0.02 + lipHole / 2)] },
+    ];
+  },
+};
+
 export function defaults(kind) {
   return Object.fromEntries(TEMPLATES[kind].params.map((p) => [p.k, p.def]));
 }

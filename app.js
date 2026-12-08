@@ -20,10 +20,11 @@ import { analyze, regionTris, rotationForAxis } from './measure.js';
 import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields } from './shapes.js';
 import { TEMPLATES, PALETTE, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS } from './text.js';
+import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -227,12 +228,28 @@ async function openFromList(id) {
         registerMesh(o.meshId, tris);
       }
     }
+    normalizeObjects(project);
     if (project.version === 2) migrateV2(project);
     openEditor(project, null);
   } catch (e) {
     toast(e.message, true);
   } finally {
     busy();
+  }
+}
+
+// Les projets enregistrés par d'anciennes versions n'ont pas toujours
+// toutes les cases (position, rotation, nouvelles cotes comme « Bord du
+// dessus »…). On complète avec les valeurs par défaut, sans rien changer
+// à la forme : une case absente valait déjà 0 dans le calcul.
+function normalizeObjects(project) {
+  for (const o of project.objects) {
+    if (!Array.isArray(o.pos) || o.pos.length !== 3) o.pos = [0, 0, 0];
+    if (!Array.isArray(o.rot) || o.rot.length !== 3) o.rot = [0, 0, 0];
+    if (o.mode !== 'sub') o.mode = 'add';
+    o.p = o.p || {};
+    const def = SHAPES[o.type];
+    if (def) for (const [k, , v] of def.params) if (!Number.isFinite(o.p[k])) o.p[k] = v;
   }
 }
 
@@ -289,6 +306,7 @@ function openEditor(project, selectId) {
   state.measuring = false;
   $('#measure-btn').classList.remove('active');
   $('#measure-card').hidden = true;
+  normalizeObjects(project);
   state.project = project;
   state.selected = selectId;
   state.undo = [];
@@ -311,9 +329,24 @@ function openEditor(project, selectId) {
 // Une modification = on garde l'état d'avant (pour « Annuler »)
 function change(fn, { rebuildForm = true } = {}) {
   const p = state.project;
-  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template });
+  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars });
+  // On note où est le dessous de chaque forme qui ajoute…
+  const bottoms = new Map();
+  for (const o of p.objects) if (o.mode === 'add') { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
   fn(p);
-  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template });
+  const errs = applyFormulas(p, checkDim); // les cotes en formule suivent les cotes nommées
+  if (errs.length) toast(`Formule : ${errs[0]}`, true);
+  // …et si sa taille ou sa rotation a changé (mais pas sa hauteur Z), elle
+  // grandit vers le haut : son dessous reste au même endroit (posée sur le plateau).
+  for (const o of p.objects) {
+    const b = bottoms.get(o.id);
+    if (!b || o.mode !== 'add' || o.pos[2] !== b[0]) continue;
+    try {
+      const nb = shapeOf(o).poly.min[2];
+      if (Math.abs(nb - b[1]) > 1e-6) { o.pos[2] = round2(o.pos[2] + b[1] - nb); }
+    } catch { /* ignorée */ }
+  }
+  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars });
   if (before === after) { if (rebuildForm) renderDims(); return; }
   state.undo.push(before);
   if (state.undo.length > 100) state.undo.shift();
@@ -324,11 +357,12 @@ function change(fn, { rebuildForm = true } = {}) {
 function undoRedo(from, to) {
   const p = state.project;
   if (!from.length) return;
-  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template }));
+  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars }));
   const snap = JSON.parse(from.pop());
   p.objects = snap.objects;
   p.jeu = snap.jeu;
   p.template = snap.template;
+  p.vars = snap.vars;
   $('#jeu-input').value = fmt(p.jeu);
   if (!p.objects.some((o) => o.id === state.selected)) state.selected = null;
   refreshAll();
@@ -336,7 +370,7 @@ function undoRedo(from, to) {
 
 function refreshAll(rebuildForm = true) {
   $('#tab-model').hidden = !state.project.template;
-  if (rebuildForm) renderModel();
+  if (rebuildForm) { renderModel(); renderVars(); }
   renderObjList();
   if (rebuildForm) renderDims();
   updateGhost();
@@ -358,14 +392,53 @@ function select(id, goToDims = false) {
 }
 
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
-function shapeOf(obj) {
+function shapeOf(obj, cacheId = obj.id) {
   const key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
-  const c = state.cache.get(obj.id);
+  const c = state.cache.get(cacheId);
   if (c && c.key === key) return c;
   const poly = buildShape(obj, state.project.jeu, state.meshes);
   const entry = { key, poly, tris: polyToTris(poly) };
-  state.cache.set(obj.id, entry);
+  state.cache.set(cacheId, entry);
   return entry;
+}
+
+// Répétition : une forme peut être recopiée en grille ou en cercle.
+// Renvoie toutes les copies (la forme d'origine est la copie n° 0).
+const MAX_COPIES = 200;
+function expand(o) {
+  const r = o.rep;
+  if (!r || r.type === 'none') return [{ obj: o, cid: o.id }];
+  const out = [];
+  if (r.type === 'grid') {
+    const nx = Math.max(1, Math.round(r.nx)), ny = Math.max(1, Math.round(r.ny));
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++) {
+        if (out.length >= MAX_COPIES) break;
+        out.push({ obj: { ...o, pos: [o.pos[0] + i * r.dx, o.pos[1] + j * r.dy, o.pos[2]] }, cid: `${o.id}#${i}-${j}` });
+      }
+  } else if (r.type === 'circle') {
+    const n = Math.max(1, Math.min(MAX_COPIES, Math.round(r.n)));
+    // Le centre du cercle est à « rayon » à gauche de la forme d'origine
+    const cx = o.pos[0] - r.R, cy = o.pos[1];
+    for (let i = 0; i < n; i++) {
+      const a = (i * 360) / n, ar = (a * Math.PI) / 180;
+      out.push({
+        obj: { ...o, pos: [cx + r.R * Math.cos(ar), cy + r.R * Math.sin(ar), o.pos[2]], rot: r.turn === false ? o.rot : [o.rot[0], o.rot[1], o.rot[2] + a] },
+        cid: `${o.id}#c${i}`,
+      });
+    }
+  }
+  return out;
+}
+
+// Triangles de toutes les copies d'une forme (pour l'aperçu et le toucher)
+function allTris(o) {
+  const list = expand(o).map((c) => shapeOf(c.obj, c.cid).tris);
+  if (list.length === 1) return list[0];
+  const out = new Float32Array(list.reduce((s, t) => s + t.length, 0));
+  let k = 0;
+  for (const t of list) { out.set(t, k); k += t.length; }
+  return out;
 }
 
 function updateGhost() {
@@ -373,7 +446,7 @@ function updateGhost() {
   const o = selected();
   if (!o) return viewer.setGhost(null);
   try {
-    viewer.setGhost(shapeOf(o).tris, o.mode === 'sub' ? GHOST_SUB : GHOST_ADD);
+    viewer.setGhost(allTris(o), o.mode === 'sub' ? GHOST_SUB : GHOST_ADD);
   } catch { viewer.setGhost(null); }
 }
 
@@ -389,7 +462,14 @@ function startWorker() {
   try {
     worker = new Worker('./csg-worker.js', { type: 'module' });
     worker.onmessage = (e) => onResult(e.data);
-    worker.onerror = (e) => { console.warn('Calcul en arrière-plan indisponible', e); worker = null; scheduleCompute(); };
+    worker.onerror = (e) => {
+      console.warn('Calcul en arrière-plan indisponible', e);
+      worker = null;
+      // Les exports en attente ne doivent pas rester bloqués sur « Patiente… »
+      for (const w of unionWaiters.values()) w.reject(new Error('le calcul s\'est arrêté, réessaie'));
+      unionWaiters.clear();
+      scheduleCompute();
+    };
   } catch { worker = null; }
 }
 
@@ -405,10 +485,10 @@ async function compute() {
   let shapes;
   try {
     // On envoie des copies (le worker « reçoit » les données, elles quittent l'appli)
-    shapes = p.objects.map((o) => {
-      const { poly } = shapeOf(o);
+    shapes = p.objects.flatMap((o) => expand(o).map(({ obj, cid }) => {
+      const { poly } = shapeOf(obj, cid);
       return { mode: o.mode, part: o.part || 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
-    });
+    }));
   } catch (e) {
     return toast(e.message, true);
   }
@@ -509,7 +589,7 @@ function describe(o) {
     case 'cone': return `Ø${fmt(p.D1)} → Ø${fmt(p.D2)} × ${fmt(p.H)}`;
     case 'sphere': return `Ø${fmt(p.D)}`;
     case 'mesh': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}`;
-    case 'text': return `« ${o.f.txt.replace(/\n/g, ' ')} » · ${fmt(p.S)} mm`;
+    case 'text': return `« ${(o.f?.txt || '').replace(/\n/g, ' ')} » · ${fmt(p.S)} mm`;
     case 'plate': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}${p.fw > 0 ? ' · cadre' : ''}${p.wave > 0 ? ' · vagues' : ''}`;
     default: return '';
   }
@@ -549,18 +629,39 @@ function renderObjList() {
 //  TABLEAU DES COTES (onglet Cotes)
 // =====================================================================
 // Une ligne : libellé, [−] valeur [+], unité
-function numRow(label, value, unit, step, onSet) {
-  const input = el('input', { inputmode: 'decimal', value: fmt(value) });
-  const commit = (v) => { if (Number.isFinite(v)) onSet(v); else input.value = fmt(value); };
-  input.addEventListener('change', () => commit(parseNum(input.value)));
+// formula : la formule actuelle (ou rien) ; onFormula : appelée si on tape « =… »
+function numRow(label, value, unit, step, onSet, formula = null, onFormula = null) {
+  const input = el('input', { inputmode: onFormula ? 'text' : 'decimal', value: formula || fmt(value), class: formula ? 'formula' : '' });
+  const commit = (v) => { if (Number.isFinite(v)) onSet(v); else input.value = formula || fmt(value); };
+  input.addEventListener('change', () => {
+    const txt = input.value.trim();
+    if (onFormula && txt.startsWith('=')) {
+      try {
+        evalFormula(txt, varTable(state.project)); // vérifie avant d'enregistrer
+        onFormula(txt);
+      } catch (e) { toast(`Formule : ${e.message}`, true); input.value = formula || fmt(value); }
+      return;
+    }
+    commit(parseNum(txt));
+  });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') input.blur(); });
   input.addEventListener('focus', () => input.select());
-  const btn = (txt, d) => el('button', { textContent: txt, onclick: () => commit(round2(parseNum(input.value) + d * step)) });
+  const btn = (txt, d) => el('button', { textContent: txt, onclick: () => commit(round2(value + d * step)) });
   return el('div', { class: 'row-line' }, el('span', { textContent: label }),
     el('div', { class: 'num' }, btn('−', -1), input, btn('+', 1)), el('span', { class: 'unit', textContent: unit }));
 }
 
-const MIN_ZERO = new Set(['r', 'Di', 'D2']); // cotes qui peuvent valoir 0
+const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave']); // cotes qui peuvent valoir 0
+
+// Une cote de dimension est-elle possible ? Renvoie un message d'erreur, ou null.
+// (Sert pour les cotes tapées, celles calculées par formule et les modèles.)
+function checkDim(o, k, v) {
+  const label = (SHAPES[o.type]?.params.find((d) => d[0] === k) || [k, k])[1];
+  if (!Number.isFinite(v)) return `${label} : valeur invalide`;
+  if (v < 0 || (v === 0 && !MIN_ZERO.has(k))) return `${label} doit être plus grande que 0`;
+  if (v > 5000) return `${label} : cote trop grande`;
+  return null;
+}
 
 function renderDims() {
   const form = $('#dims-form');
@@ -595,7 +696,8 @@ function renderDims() {
   if (def.fields) {
     const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Réglages' }));
     for (const [k, label, kind, , options] of def.fields) {
-      sec.append(fieldRow(label, kind, o.f[k], options, (v) => change((p) => { find(p, o.id).f[k] = v; })));
+      const cur = { ...defaultFields(o.type), ...(o.f || {}) }; // les anciennes formes n'ont pas tous les réglages
+      sec.append(fieldRow(label, kind, cur[k], options, (v) => change((p) => { const t = find(p, o.id); t.f = { ...defaultFields(t.type), ...(t.f || {}), [k]: v }; })));
     }
     form.append(sec);
   }
@@ -603,7 +705,8 @@ function renderDims() {
   // Dimensions
   const dims = el('div', { class: 'section' }, el('h4', { textContent: 'Dimensions' }));
   for (const [k, label] of def.params) {
-    dims.append(numRow(label, o.p[k], 'mm', 1, (v) => setParam(o.id, k, v)));
+    if (o.type === 'cyl' && o.p.Di > 0 && (k === 'c' || k === 'cb')) continue; // pas de bords travaillés sur un tube
+    dims.append(objRow(o, `p.${k}`, label, 'mm', 1, (v) => setParam(o.id, k, v, `p.${k}`)));
   }
   if (o.type === 'mesh') {
     dims.append(el('button', {
@@ -622,7 +725,7 @@ function renderDims() {
   // Position
   const pos = el('div', { class: 'section' }, el('h4', { textContent: 'Position' }));
   const posLabels = ['X (centre)', 'Y (centre)', 'Z (centre)'];
-  posLabels.forEach((lab, i) => pos.append(numRow(lab, o.pos[i], 'mm', 1, (v) => change((p) => { find(p, o.id).pos[i] = v; }))));
+  posLabels.forEach((lab, i) => pos.append(objRow(o, `pos.${i}`, lab, 'mm', 1, (v, clear) => change((p) => { const t = find(p, o.id); t.pos[i] = v; clear(t); }))));
   let hh = 0;
   try { hh = halfHeight(o, state.meshes); } catch { /* forme invalide */ }
   pos.append(el('p', { class: 'hint small', textContent: `Dessous de la forme à Z = ${fmt(o.pos[2] - hh)} mm · dessus à Z = ${fmt(o.pos[2] + hh)} mm` }));
@@ -634,16 +737,57 @@ function renderDims() {
   // Rotation
   const rot = el('div', { class: 'section' }, el('h4', { textContent: 'Rotation' }));
   ['Autour de X', 'Autour de Y', 'Autour de Z'].forEach((lab, i) =>
-    rot.append(numRow(lab, o.rot[i], '°', 90, (v) => change((p) => { find(p, o.id).rot[i] = normAngle(v); }))));
+    rot.append(objRow(o, `rot.${i}`, lab, '°', 90, (v, clear) => change((p) => { const t = find(p, o.id); t.rot[i] = normAngle(v); clear(t); }))));
   form.append(rot);
 
+  // Répétition
+  const rp = o.rep || { type: 'none' };
+  const rep = el('div', { class: 'section' }, el('h4', { textContent: 'Répétition' }));
+  rep.append(fieldRow('Recopier la forme', 'select', rp.type, [['none', 'Non (une seule)'], ['grid', 'En grille (lignes / colonnes)'], ['circle', 'En cercle']], (v) => change((p) => {
+    const t = find(p, o.id);
+    if (v === 'none') delete t.rep;
+    else if (v === 'grid') t.rep = { type: 'grid', nx: 3, ny: 1, dx: round2(nominalSize(t)[0] + 5), dy: round2(nominalSize(t)[1] + 5) };
+    else t.rep = { type: 'circle', n: 6, R: 15, turn: true };
+  })));
+  const setRep = (k, min) => (v) => { if (!(v >= min)) return toast('Valeur invalide.', true); change((p) => { find(p, o.id).rep[k] = v; }); };
+  if (rp.type === 'grid') {
+    rep.append(numRow('Nombre en X (colonnes)', rp.nx, '', 1, setRep('nx', 1)), numRow('Écart en X (entraxe)', rp.dx, 'mm', 1, setRep('dx', -5000)),
+      numRow('Nombre en Y (lignes)', rp.ny, '', 1, setRep('ny', 1)), numRow('Écart en Y (entraxe)', rp.dy, 'mm', 1, setRep('dy', -5000)),
+      el('p', { class: 'hint small', textContent: 'Entraxe = distance entre les centres de deux copies voisines. Les copies partent de la forme d\'origine vers +X et +Y.' }));
+  } else if (rp.type === 'circle') {
+    const cb = el('input', { type: 'checkbox', checked: rp.turn !== false });
+    cb.addEventListener('change', () => change((p) => { find(p, o.id).rep.turn = cb.checked; }));
+    rep.append(numRow('Nombre de copies', rp.n, '', 1, setRep('n', 1)), numRow('Rayon du cercle', rp.R, 'mm', 1, setRep('R', 0)),
+      el('label', { class: 'check' }, cb, el('span', { textContent: 'Tourner chaque copie (comme des rayons)' })),
+      el('p', { class: 'hint small', textContent: 'Le centre du cercle est à « rayon » mm à gauche (−X) de la forme d\'origine.' }));
+  }
+  form.append(rep);
+
   // Actions
+  form.append(el('button', { class: 'ghost-btn', textContent: '📍 Placer en touchant la pièce', onclick: () => startPlacing(o.id) }));
   form.append(el('div', { class: 'btn-row' },
     el('button', { textContent: '⧉ Dupliquer', onclick: duplicate }),
     el('button', { class: 'danger', textContent: '🗑 Supprimer', onclick: removeSelected })));
 }
 
 const find = (p, id) => p.objects.find((o) => o.id === id);
+
+// Ligne de cote d'une forme, qui accepte un nombre OU une formule « =… »
+// path : 'p.L', 'pos.0', 'rot.2'…
+function objRow(o, path, label, unit, step, onSet) {
+  const [grp, key] = path.split('.');
+  const value = grp === 'p' ? o.p[key] : o[grp][+key];
+  const clearFormula = (t) => { if (t.ex) { delete t.ex[path]; if (!Object.keys(t.ex).length) delete t.ex; } };
+  return numRow(label, value, unit, step,
+    (v) => { onSet(v, clearFormula); },
+    o.ex?.[path] || null,
+    (f) => {
+      // Une formule qui donne une dimension impossible (ex. négative) est refusée tout de suite
+      const bad = grp === 'p' ? checkDim(o, key, evalFormula(f, varTable(state.project))) : null;
+      if (bad) { toast(`Formule : ${bad}.`, true); return renderDims(); }
+      change((p) => { const t = find(p, o.id); t.ex = { ...(t.ex || {}), [path]: f }; });
+    });
+}
 
 // Ligne de réglage non numérique : texte, police, case à cocher, liste
 function fieldRow(label, kind, value, options, onSet) {
@@ -686,11 +830,18 @@ function renderModel() {
   if (!t) return;
   const T = TEMPLATES[t.kind];
   box.append(el('p', { class: 'hint', textContent: `${T.icon} ${T.label} : ${T.desc}` }));
-  const set = (k) => (v) => change((p) => {
-    p.template.v[k] = v;
-    const user = p.objects.filter((o) => !o.tpl);
-    p.objects = [...buildTemplate(p.template.kind, p.template.v), ...user];
-  });
+  const set = (k) => (v) => {
+    // On fabrique d'abord les formes à part : si une forme devient
+    // impossible (taille nulle ou négative, texte vide…), on refuse.
+    const objs = buildTemplate(t.kind, { ...t.v, [k]: v });
+    const bad = templateProblem(objs);
+    if (bad) { toast(`Réglage impossible avec les autres valeurs du modèle (${bad}).`, true, 5000); return renderModel(); }
+    change((p) => {
+      p.template.v[k] = v;
+      const user = p.objects.filter((o) => !o.tpl);
+      p.objects = [...buildTemplate(p.template.kind, p.template.v), ...user];
+    });
+  };
   const sec = el('div', { class: 'section' });
   for (const prm of T.params) {
     const v = t.v[prm.k];
@@ -708,6 +859,19 @@ function renderModel() {
   box.append(el('button', { class: 'ghost-btn', textContent: 'Détacher le modèle (modifier chaque forme à la main)', onclick: detachTemplate }));
 }
 
+// Renvoie un message si une forme du modèle est impossible, sinon null
+function templateProblem(objs) {
+  for (const o of objs) {
+    for (const [k] of SHAPES[o.type].params) {
+      const bad = checkDim(o, k, o.p[k] ?? 0);
+      if (bad) return `${o.name} : ${bad}`;
+    }
+    if (o.pos.some((v) => !Number.isFinite(v))) return `${o.name} : position invalide`;
+    try { buildShape(o, 0, state.meshes); } catch (e) { return `${o.name} : ${e.message}`; }
+  }
+  return null;
+}
+
 function detachTemplate() {
   if (!confirm('Détacher le modèle ? Les formes deviennent modifiables une par une, mais l\'onglet Modèle disparaît.')) return;
   change((p) => {
@@ -720,13 +884,14 @@ function detachTemplate() {
 }
 const normAngle = (a) => { let r = ((a % 360) + 360) % 360; if (r > 180) r -= 360; return round2(r); };
 
-function setParam(id, k, v) {
+function setParam(id, k, v, path) {
   const o = find(state.project, id);
   if (v < 0 || (v === 0 && !MIN_ZERO.has(k))) { toast('Cote invalide : elle doit être plus grande que 0.', true); return renderDims(); }
   if (v > 5000) { toast('Cote trop grande.', true); return renderDims(); }
   if (k === 'Di' && v > 0 && v >= o.p.D) { toast('Le Ø intérieur doit être plus petit que le diamètre.', true); return renderDims(); }
   change((p) => {
     const t = find(p, id);
+    if (path && t.ex) { delete t.ex[path]; if (!Object.keys(t.ex).length) delete t.ex; }
     if (t.type === 'mesh' && state.lock && t.p[k] > 0) {
       const f = v / t.p[k]; // même facteur sur les 3 cotes
       for (const key of ['L', 'l', 'H']) t.p[key] = round2(t.p[key] * f);
@@ -750,6 +915,9 @@ function duplicate() {
   copy.name = `${o.name} (copie)`;
   // Décalée à droite pour qu'on la voie
   copy.pos[0] = round2(o.pos[0] + nominalSize(o)[0] + 5);
+  // Si X était une formule, la copie la perdrait aussitôt (même résultat
+  // que l'original = copie cachée dedans) : on garde X en nombre simple.
+  if (copy.ex) { delete copy.ex['pos.0']; if (!Object.keys(copy.ex).length) delete copy.ex; }
   change((p) => p.objects.splice(p.objects.indexOf(find(p, o.id)) + 1, 0, copy));
   select(copy.id);
 }
@@ -789,11 +957,158 @@ function pickAt(x, y) {
   let best = Infinity, id = null;
   for (const o of state.project.objects) {
     try {
-      const t = rayHit(origin, dir, shapeOf(o).tris);
+      const t = rayHit(origin, dir, allTris(o));
       if (t < best) { best = t; id = o.id; }
     } catch { /* forme invalide : ignorée */ }
   }
   select(id, !!id);
+}
+
+// =====================================================================
+//  COTES NOMMÉES (variables)
+// =====================================================================
+function renderVars() {
+  const box = $('#vars-box');
+  if (!box || !state.project) return;
+  box.replaceChildren();
+  const vars = state.project.vars || [];
+  vars.forEach((v, i) => {
+    const name = el('input', { value: v.name, class: 'var-name', 'aria-label': 'Nom de la cote' });
+    name.addEventListener('change', () => {
+      const n = name.value.trim();
+      if (!isValidName(n) || vars.some((w, j) => j !== i && w.name === n)) { toast('Nom invalide ou déjà pris (lettres, chiffres, _ ; pas d\'espace).', true); name.value = v.name; return; }
+      // Les formules qui utilisent l'ancien nom suivent le nouveau nom
+      change((p) => {
+        const old = p.vars[i].name;
+        p.vars[i].name = n;
+        for (const o of p.objects) if (o.ex) for (const k of Object.keys(o.ex)) o.ex[k] = renameInFormula(o.ex[k], old, n);
+      });
+    });
+    const row = numRow('', v.value, 'mm', 1, (x) => change((p) => { p.vars[i].value = x; }));
+    row.firstChild.replaceWith(name);
+    row.append(el('button', { class: 'mv', textContent: '🗑', 'aria-label': 'Supprimer', onclick: () => removeVar(i) }));
+    row.classList.add('var-row');
+    box.append(row);
+  });
+  box.append(el('button', {
+    class: 'ghost-btn', textContent: '+ Ajouter une cote nommée',
+    onclick: () => change((p) => {
+      p.vars = p.vars || [];
+      let n = 1;
+      while (p.vars.some((w) => w.name === `cote${n}`)) n++;
+      p.vars.push({ name: `cote${n}`, value: 10 });
+    }),
+  }));
+}
+
+// Supprimer une cote nommée. Si des formules l'utilisent, on prévient :
+// les cotes concernées gardent leur valeur actuelle (en nombre simple).
+function removeVar(i) {
+  const name = state.project.vars[i].name;
+  const users = state.project.objects.filter((o) => o.ex && Object.values(o.ex).some((f) => usesName(f, name)));
+  if (users.length && !confirm(`La cote « ${name} » est utilisée par : ${users.map((o) => o.name).join(', ')}. Ces cotes garderont leur valeur actuelle. Supprimer ?`)) return;
+  change((p) => {
+    p.vars.splice(i, 1);
+    for (const o of p.objects) {
+      if (!o.ex) continue;
+      for (const k of Object.keys(o.ex)) if (usesName(o.ex[k], name)) delete o.ex[k];
+      if (!Object.keys(o.ex).length) delete o.ex;
+    }
+  });
+}
+
+// =====================================================================
+//  DÉPLACER AU DOIGT et PLACER ICI
+// =====================================================================
+const SNAP = 0.5; // pas de déplacement au doigt (mm)
+const snap = (v) => Math.round(v / SNAP) * SNAP;
+
+function dragStart(x, y) {
+  const o = selected();
+  if (!o || o.tpl || state.measuring || state.placing) return false;
+  const { origin, dir } = viewer.pickRay(x, y);
+  let t = Infinity;
+  try { t = rayHit(origin, dir, allTris(o)); } catch { /* forme invalide */ } // toutes les copies (répétition)
+  if (!Number.isFinite(t)) return false; // le doigt n'est pas sur la forme : la vue tourne
+  const hit = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
+  state.drag = {
+    id: o.id, z: hit[2], off: [o.pos[0] - hit[0], o.pos[1] - hit[1]], moved: false,
+    before: JSON.stringify({ objects: state.project.objects, jeu: state.project.jeu, template: state.project.template, vars: state.project.vars }),
+  };
+  return true;
+}
+
+function dragMove(x, y) {
+  const d = state.drag;
+  if (!d) return;
+  const { origin, dir } = viewer.pickRay(x, y);
+  if (Math.abs(dir[2]) < 1e-4) return;
+  // Le doigt glisse sur un plan horizontal, à la hauteur où on a attrapé la forme
+  const t = (d.z - origin[2]) / dir[2];
+  if (t < 0) return;
+  const nx = snap(origin[0] + dir[0] * t + d.off[0]), ny = snap(origin[1] + dir[1] * t + d.off[1]);
+  const o = find(state.project, d.id);
+  if (!o || (o.pos[0] === nx && o.pos[1] === ny)) return;
+  o.pos[0] = nx; o.pos[1] = ny;
+  if (o.ex) { delete o.ex['pos.0']; delete o.ex['pos.1']; if (!Object.keys(o.ex).length) delete o.ex; }
+  d.moved = true;
+  $('#overlay-dims').textContent = `${o.name} → X ${fmt(nx)} · Y ${fmt(ny)}`;
+  updateGhost();
+  scheduleCompute();
+}
+
+// cancel = true : le geste n'était pas un déplacement (ex. un 2e doigt
+// s'est posé : c'est un pincement pour zoomer) → la forme revient à sa place.
+function dragEnd(cancel = false) {
+  const d = state.drag;
+  state.drag = null;
+  if (!d || !d.moved) return;
+  if (cancel) {
+    state.project.objects = JSON.parse(d.before).objects;
+    refreshAll();
+    return;
+  }
+  state.undo.push(d.before);
+  state.redo = [];
+  refreshAll();
+}
+
+function startPlacing(id) {
+  if (state.measuring) setMeasuring(false);
+  state.placing = id;
+  toast('Touche l\'endroit de la pièce où placer la forme.', false, 5000);
+}
+
+// Place la forme à l'endroit touché :
+//  - sur une face du dessus : la forme s'y pose (ou, pour un trou, s'y centre en X/Y)
+//  - sur une face de côté : la forme s'y centre ; un cylindre ou un cône qui creuse
+//    s'oriente pour percer perpendiculairement à la face
+function placeAt(x, y) {
+  const id = state.placing;
+  state.placing = null;
+  const tris = state.result;
+  const { origin, dir } = viewer.pickRay(x, y);
+  const { t, i } = rayPick(origin, dir, tris);
+  if (i < 0) return toast('Rien touché : réessaie sur la pièce.', true);
+  const P = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
+  const o9 = i * 9;
+  const u = [0, 1, 2].map((k) => tris[o9 + 3 + k] - tris[o9 + k]), v = [0, 1, 2].map((k) => tris[o9 + 6 + k] - tris[o9 + k]);
+  let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const ln = Math.hypot(...n) || 1;
+  n = n.map((c) => c / ln);
+  change((p) => {
+    const o = find(p, id);
+    if (!o) return;
+    if (o.ex) { for (const k of ['pos.0', 'pos.1', 'pos.2']) delete o.ex[k]; if (!Object.keys(o.ex).length) delete o.ex; }
+    o.pos[0] = round2(P[0]); o.pos[1] = round2(P[1]);
+    if (n[2] > 0.7) {
+      if (o.mode === 'add') o.pos[2] = round2(P[2] + halfHeight(o, state.meshes));
+    } else {
+      o.pos[2] = round2(P[2]);
+      if (o.mode === 'sub' && (o.type === 'cyl' || o.type === 'cone')) o.rot = rotationForAxis(n);
+    }
+  });
+  toast(`Forme placée en X ${fmt(round2(P[0]))} · Y ${fmt(round2(P[1]))} · Z ${fmt(round2(P[2]))}.`);
 }
 
 // =====================================================================
@@ -1007,7 +1322,10 @@ async function start() {
   try {
     viewer = new Viewer($('#view'));
     viewer.setPlate(state.settings.plate);
-    viewer.onTap = (x, y) => (state.measuring ? measureAt(x, y) : pickAt(x, y));
+    viewer.onTap = (x, y) => (state.placing ? placeAt(x, y) : state.measuring ? measureAt(x, y) : pickAt(x, y));
+    viewer.onDragStart = dragStart;
+    viewer.onDragMove = dragMove;
+    viewer.onDragEnd = dragEnd;
   } catch (e) {
     toast(e.message, true, 10000);
   }
@@ -1033,4 +1351,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { get viewer() { return viewer; }, newFromTemplate, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { get viewer() { return viewer; }, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
