@@ -31,7 +31,7 @@ const fmtD = (v) => String(r2(v)).replace('.', ',');
 
 // Le fond entre de 0,02 mm sous le cadre : deux formes qui ne font que se toucher
 // laisseraient des faces cachées dans la pièce (arêtes non-manifold dans les slicers)
-const OVERLAP = 0.02;
+const OVERLAP = 0.02; // (0,2 mm pour l'ovale : deux ellipses presque confondues se croiseraient entre leurs facettes)
 
 export const TEMPLATES = {
   // ------------------------------------------------------------------
@@ -66,7 +66,7 @@ export const TEMPLATES = {
       const fw = v.fw > 0 ? v.fw : 0;
       if (fw > 0) {
         out.push({ key: 'cadre', type: 'plate', name: 'Cadre', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: top, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, top / 2] });
-        out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: r2(v.L - 2 * fw + 2 * OVERLAP), l: r2(v.W - 2 * fw + 2 * OVERLAP), H: v.base, r: Math.max(0.3, v.r - fw), fw: 0, wave: 0 }, f: { shape }, pos: [0, 0, v.base / 2] });
+        out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: r2(v.L - 2 * fw + 2 * (shape === 'oval' ? 0.2 : OVERLAP)), l: r2(v.W - 2 * fw + 2 * (shape === 'oval' ? 0.2 : OVERLAP)), H: v.base, r: Math.max(0.3, v.r - fw), fw: 0, wave: 0 }, f: { shape }, pos: [0, 0, v.base / 2] });
       } else {
         out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: v.base, r: v.r, fw: 0, wave }, f: { shape }, pos: [0, 0, v.base / 2] });
       }

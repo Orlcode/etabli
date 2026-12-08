@@ -27,7 +27,7 @@ const overlap = (a, b) =>
   a.min[2] <= b.max[2] && b.min[2] <= a.max[2];
 
 // shapes : [{ mode, pos, sizes, min, max }] → triangles de la pièce
-export function evaluate(shapes, heal = true) {
+export function evaluate(shapes, heal = false) {
   let result = null; // liste de polygones
   let box = null; // carton du résultat
   for (let i = 0; i < shapes.length; i++) {
@@ -59,15 +59,15 @@ export function evaluate(shapes, heal = true) {
   }
   if (!result) return new Float32Array(0);
   const tris = polyToTris(toPoly(result));
-  return heal ? healTJunctions(tris) : tris; // sans jonctions en T : étanche pour les slicers
+  return heal ? healTJunctions(tris) : tris; // heal : étanche pour les slicers (seulement à l'export : c'est lent sur gros maillage)
 }
 
 // Calcul par « partie » (une partie = une couleur d'impression).
 // Chaque partie garde ses formes « ajouter » ; les formes « creuser » et
 // « garder le commun » s'appliquent à toutes les parties (un trou traverse tout).
-export function evaluateParts(shapes) {
+export function evaluateParts(shapes, heal = false) {
   const parts = [];
   for (const s of shapes) if (s.mode === 'add' && !parts.includes(s.part || 0)) parts.push(s.part || 0);
-  if (parts.length <= 1) return [{ part: parts[0] || 0, tris: evaluate(shapes) }];
-  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode !== 'add' || (s.part || 0) === p)) }));
+  if (parts.length <= 1) return [{ part: parts[0] || 0, tris: evaluate(shapes, heal) }];
+  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode !== 'add' || (s.part || 0) === p), heal) }));
 }

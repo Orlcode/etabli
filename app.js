@@ -29,7 +29,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.9.0';
+export const VERSION = '0.9.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -932,6 +932,11 @@ async function doCut(kind) {
     }
     const name = safeFileName($('#export-name').value || state.project.name);
     let blob;
+    busy('Préparation du fichier…');
+    const flat = r.halves.flatMap((h) => h.parts);
+    const hh = await healTris(flat.map((p) => p.tris));
+    flat.forEach((p, i) => { p.tris = hh.arrays[i]; });
+    r.warnings = hh.open ? [...r.warnings, OPEN_WARN.trim()] : r.warnings;
     if (kind === 'stl') {
       const tris = r.halves.flatMap((h) => h.parts.map((p) => p.tris));
       const all = new Float32Array(tris.reduce((s, t) => s + t.length, 0));
@@ -1144,20 +1149,40 @@ async function compute() {
 const unionWaiters = new Map();
 function computeUnion() {
   const shapes = state.lastShapes.map((s) => ({ ...s, pos: s.pos.slice(), sizes: s.sizes.slice() }));
-  if (state.parts.length <= 1) return Promise.resolve(state.result);
+  if (state.parts.length <= 1) return healTris([state.result]).then((r) => { state.lastOpen = r.open; return r.arrays[0]; });
   const id = `u${++reqId}`;
-  if (!worker) return import('./csg-eval.js').then((m) => m.evaluate(shapes));
+  if (!worker) return import('./csg-eval.js').then((m) => m.evaluate(shapes, true));
   return new Promise((resolve, reject) => {
     unionWaiters.set(id, { resolve, reject });
     worker.postMessage({ id, shapes, kind: 'union' }, shapes.flatMap((s) => [s.pos.buffer, s.sizes.buffer]));
   });
 }
 
-function onResult({ id, parts, tris: unionTris, error }) {
+// Réparation d'étanchéité (arêtes ouvertes vues par les slicers), seulement à l'export :
+// sur un gros maillage c'est long, donc dans le worker, avec avancement.
+// tabs : liste de Float32Array → { arrays, open } (open = 0 : étanche)
+async function healTris(tabs) {
+  const copies = tabs.map((t) => Float32Array.from(t));
+  if (!worker) {
+    const { healReport } = await import('./repair.js');
+    const rs = copies.map((t) => healReport(t));
+    return { arrays: rs.map((r) => r.tris), open: rs.reduce((s, r) => s + r.open, 0) };
+  }
+  const id = `h${++reqId}`;
+  return new Promise((resolve, reject) => {
+    unionWaiters.set(id, { resolve, reject });
+    worker.postMessage({ id, kind: 'heal', arrays: copies }, copies.map((c) => c.buffer));
+  });
+}
+const OPEN_WARN = ' Quelques arêtes restent à réparer : si ton trancheur les signale, utilise sa réparation.';
+
+function onResult({ id, parts, tris: unionTris, healed, open, progress, error }) {
+  if (progress) { if (!$('#busy').hidden) busy(progress); return; } // l'avancement ne s'affiche que pendant un export
   if (unionWaiters.has(id)) {
     const w = unionWaiters.get(id);
     unionWaiters.delete(id);
-    return error ? w.reject(new Error(error)) : w.resolve(unionTris);
+    if (error) return w.reject(new Error(error));
+    return w.resolve(healed ? { arrays: healed, open } : unionTris);
   }
   if (id !== reqId) return; // un calcul plus récent est en route : on ignore celui-ci
   clearTimeout(calcShown);
@@ -2150,13 +2175,16 @@ async function exportAs(kind) {
     let blob;
     if (kind === 'stl') {
       // STL : tout fusionné en un seul bloc
+      state.lastOpen = 0;
       blob = writeSTL(await computeUnion(), name);
     } else {
       // 3MF : une pièce par couleur (le trancheur peut donner un filament à chacune)
-      blob = write3MF(state.parts.map((p) => ({ name: partName(p.part), tris: p.tris, color: partHex(p.part) })), name);
+      const h = await healTris(state.parts.map((p) => p.tris));
+      state.lastOpen = h.open;
+      blob = write3MF(state.parts.map((p, i) => ({ name: partName(p.part), tris: h.arrays[i], color: partHex(p.part) })), name);
     }
     download(blob, `${name}.${kind}`);
-    toast(`${name}.${kind} enregistré dans Téléchargements.`);
+    toast(`${name}.${kind} enregistré dans Téléchargements.${state.lastOpen ? OPEN_WARN : ''}`);
   } catch (e) {
     toast(`Export impossible : ${e.message}`, true);
   } finally {
@@ -2362,4 +2390,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };

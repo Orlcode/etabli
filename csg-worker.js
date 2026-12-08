@@ -8,13 +8,23 @@
 // =====================================================================
 
 import { evaluate, evaluateParts } from './csg-eval.js';
+import { healReport } from './repair.js';
 
 self.onmessage = (e) => {
-  const { id, shapes, kind } = e.data;
+  const { id, shapes, kind, arrays } = e.data;
   try {
-    if (kind === 'union') {
+    if (kind === 'heal') {
+      // Réparation d'étanchéité de maillages déjà calculés (export) avec avancement
+      const healed = [];
+      let open = 0;
+      for (const a of arrays) {
+        const r = healReport(a, { onProgress: (text) => self.postMessage({ id, progress: text }) });
+        healed.push(r.tris); open += r.open;
+      }
+      self.postMessage({ id, healed, open }, healed.map((h) => h.buffer));
+    } else if (kind === 'union') {
       // Tout fusionné en un seul bloc (pour l'export STL)
-      const tris = evaluate(shapes);
+      const tris = evaluate(shapes, true);
       self.postMessage({ id, tris }, [tris.buffer]);
     } else {
       const parts = evaluateParts(shapes);

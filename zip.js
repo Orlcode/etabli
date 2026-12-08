@@ -55,9 +55,18 @@ export function readZip(buffer) {
   }
   if (eocd < 0) throw new Error("Ce fichier n'est pas une archive ZIP valide (3MF abîmé ?).");
 
-  const count = dv.getUint16(eocd + 10, true);
+  let count = dv.getUint16(eocd + 10, true);
   let p = dv.getUint32(eocd + 16, true);
-  if (p === 0xffffffff) throw new Error('Archive trop grosse (format ZIP64) : pas encore pris en charge.');
+  // ZIP64 : les gros fichiers (et les 3MF de Bambu Studio / MakerWorld) mettent « 0xFFFF… »
+  // ici et rangent les vraies valeurs dans un second sommaire, plus loin
+  if (count === 0xffff || p === 0xffffffff || dv.getUint32(eocd + 12, true) === 0xffffffff) {
+    const loc = eocd - 20;
+    if (loc < 0 || dv.getUint32(loc, true) !== 0x07064b50) throw new Error('Archive ZIP64 abîmée (sommaire introuvable).');
+    const z64 = Number(dv.getBigUint64(loc + 8, true));
+    if (z64 < 0 || z64 + 56 > size || dv.getUint32(z64, true) !== 0x06064b50) throw new Error('Archive ZIP64 abîmée (sommaire introuvable).');
+    count = Number(dv.getBigUint64(z64 + 32, true));
+    p = Number(dv.getBigUint64(z64 + 48, true));
+  }
 
   // 2) Lire chaque entrée du sommaire
   const entries = new Map();
@@ -65,12 +74,29 @@ export function readZip(buffer) {
   for (let i = 0; i < count; i++) {
     if (dv.getUint32(p, true) !== 0x02014b50) throw new Error('Sommaire du ZIP abîmé.');
     const method = dv.getUint16(p + 10, true); // 0 = rangé tel quel, 8 = compressé
-    const csize = dv.getUint32(p + 20, true); // taille compressée
+    let csize = dv.getUint32(p + 20, true); // taille compressée
+    const usize32 = dv.getUint32(p + 24, true);
     const nlen = dv.getUint16(p + 28, true);
     const elen = dv.getUint16(p + 30, true);
     const clen = dv.getUint16(p + 32, true);
-    const offset = dv.getUint32(p + 42, true);
+    let offset = dv.getUint32(p + 42, true);
     const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    if (csize === 0xffffffff || offset === 0xffffffff || usize32 === 0xffffffff) {
+      // champ supplémentaire ZIP64 (0x0001) : les valeurs de 8 octets, dans l'ordre
+      let q = p + 46 + nlen;
+      const end = q + elen;
+      while (q + 4 <= end) {
+        const hid = dv.getUint16(q, true), hlen = dv.getUint16(q + 2, true);
+        if (hid === 0x0001) {
+          let r = q + 4;
+          if (usize32 === 0xffffffff) r += 8; // taille d'origine : pas utile ici
+          if (csize === 0xffffffff) { csize = Number(dv.getBigUint64(r, true)); r += 8; }
+          if (offset === 0xffffffff) { offset = Number(dv.getBigUint64(r, true)); r += 8; }
+          break;
+        }
+        q += 4 + hlen;
+      }
+    }
     entries.set(normPath(name), { name, method, csize, offset });
     p += 46 + nlen + elen + clen;
   }

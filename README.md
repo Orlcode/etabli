@@ -6,7 +6,7 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.9.0)
+## Fonctions (v0.9.1)
 
 - **Plaque à incruster** (onglet Accueil > modèles) : plaque lisse avec le prénom en creux léger (jeu réglable autour des lettres) + lettres à coller générées à côté, en une autre couleur (3MF : deux pièces).
 - **Italique** pour tous les textes (forme Texte, plaque prénom, plaque à incruster).

@@ -75,14 +75,14 @@ if (process.argv[1].endsWith('manifold.mjs')) {
   let bad = 0;
   const check = (n, ok, i = '') => { if (!ok) bad++; console.log(`${ok ? '✓' : '✗ FAIL'} ${n} ${i}`); };
   for (const [name, shapes] of cases()) {
-    const raw = evaluate(shapes, false), fixed = evaluate(shapes);
+    const raw = evaluate(shapes, false), fixed = evaluate(shapes, true);
     const sr = edgeStats(raw), sf = edgeStats(fixed);
     const vr = volume(raw), vf = volume(fixed);
     const br = bounds(raw), bf = bounds(fixed);
     const same = Math.abs(vf - vr) <= 1e-4 * Math.abs(vr) + 1e-3 && br.min.every((v, i) => Math.abs(v - bf.min[i]) < 1e-3) && br.max.every((v, i) => Math.abs(v - bf.max[i]) < 1e-3);
     check(`${name} : étanche (fusionné)`, sf.open === 0 && sf.over === 0 && sf.flipped === 0, `avant ${sr.open} ouvertes (dégénérés ${sr.degenerate}) → ${JSON.stringify(sf)}`);
     check(`${name} : volume et taille inchangés`, same, `${vr.toFixed(2)} → ${vf.toFixed(2)}`);
-    for (const p of evaluateParts(shapes)) {
+    for (const p of evaluateParts(shapes, true)) {
       const s = edgeStats(p.tris);
       check(`${name} : partie ${p.part} étanche`, s.open === 0 && s.over === 0 && s.flipped === 0, JSON.stringify(s));
     }

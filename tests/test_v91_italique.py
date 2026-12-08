@@ -28,7 +28,7 @@ async def main():
         w1 = await w(); R['largeur'] = [w0, w1]
         ok['italique_active'] = await pg.evaluate("window.__etabli.state.project.objects[0].f.italic") is True
         ok['lettres_penchees_plus_larges'] = w1 > w0 + 0.5
-        s = await pg.evaluate(ST, await pg.evaluate("Array.from(window.__etabli.state.result)")); R['texte_italique'] = s
+        s = await pg.evaluate(ST, await pg.evaluate("window.__etabli.healTris([window.__etabli.state.result]).then(r=>Array.from(r.arrays[0]))")); R['texte_italique'] = s
         ok['texte_italique_etanche'] = s['open'] == 0 and s['over'] == 0
         await cb.uncheck(); await wait()
         ok['retour_normal'] = abs(await w() - w0) < 0.01
@@ -44,7 +44,7 @@ async def main():
                 await fsel.select_option(f); await wait()
                 good = True
                 for i in range(await pg.evaluate("window.__etabli.state.parts.length")):
-                    s = await pg.evaluate(ST, await pg.evaluate(f"Array.from(window.__etabli.state.parts[{i}].tris)"))
+                    s = await pg.evaluate(ST, await pg.evaluate(f"window.__etabli.healTris([window.__etabli.state.parts[{i}].tris]).then(r=>Array.from(r.arrays[0]))"))
                     good = good and s['open'] == 0 and s['over'] == 0
                 ok[f'{kind}_{f}_italique_etanche'] = good
             ok[f'{kind}_italique_dans_formes'] = await pg.evaluate("window.__etabli.state.project.objects.filter(o=>o.type==='text').every(o=>o.f.italic===true)")

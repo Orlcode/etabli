@@ -27,9 +27,9 @@ async def main():
         ok['deux_pieces_3mf'] = nparts == 2
         # étanchéité de chaque pièce et de l'ensemble
         for i in range(nparts):
-            s = await pg.evaluate(ST, await pg.evaluate(f"Array.from(window.__etabli.state.parts[{i}].tris)")); R[f'partie{i}'] = s
+            s = await pg.evaluate(ST, await pg.evaluate(f"window.__etabli.healTris([window.__etabli.state.parts[{i}].tris]).then(r=>Array.from(r.arrays[0]))")); R[f'partie{i}'] = s
             ok[f'partie{i}_etanche'] = s['open'] == 0 and s['over'] == 0
-        s = await pg.evaluate(ST, await pg.evaluate("Array.from(window.__etabli.state.result)")); R['ensemble'] = s
+        s = await pg.evaluate(ST, await pg.evaluate("window.__etabli.computeUnion().then(a=>Array.from(a))")); R['ensemble'] = s
         ok['ensemble_etanche'] = s['open'] == 0 and s['over'] == 0
         # le creux existe : la plaque a moins de volume qu'un pavé plein
         vplate = await pg.evaluate(f"({VOL})(Array.from(window.__etabli.state.parts[0].tris))")
@@ -67,7 +67,7 @@ async def main():
         for v in ["oval", "rect"]:
             await sel.select_option(v); await wait(); await pg.wait_for_timeout(2500)
             for i in range(await pg.evaluate("window.__etabli.state.parts.length")):
-                s2 = await pg.evaluate(ST, await pg.evaluate(f"Array.from(window.__etabli.state.parts[{i}].tris)")); R[f'Léa_{v}_{i}'] = s2
+                s2 = await pg.evaluate(ST, await pg.evaluate(f"window.__etabli.healTris([window.__etabli.state.parts[{i}].tris]).then(r=>Array.from(r.arrays[0]))")); R[f'Léa_{v}_{i}'] = s2
                 if s2['over']: R['dbg'] = await pg.evaluate(DBG)
         ok['texte_Léa_pris'] = await pg.evaluate("window.__etabli.state.project.objects.find(o=>o.name==='Lettres à coller').f.txt") == 'Léa'
         # toutes les polices, avec un nom plus long
@@ -79,9 +79,9 @@ async def main():
             await fsel.select_option(f); await wait(); await pg.wait_for_timeout(2000)
             good = True
             for i in range(await pg.evaluate("window.__etabli.state.parts.length")):
-                s3 = await pg.evaluate(ST, await pg.evaluate(f"Array.from(window.__etabli.state.parts[{i}].tris)"))
+                s3 = await pg.evaluate(ST, await pg.evaluate(f"window.__etabli.healTris([window.__etabli.state.parts[{i}].tris]).then(r=>Array.from(r.arrays[0]))"))
                 good = good and s3['open'] == 0 and s3['over'] == 0
-            R[f'police_{f}'] = [await pg.evaluate(ST, await pg.evaluate(f"Array.from(window.__etabli.state.parts[{i}].tris)")) for i in range(2)]
+            R[f'police_{f}'] = [await pg.evaluate(ST, await pg.evaluate(f"window.__etabli.healTris([window.__etabli.state.parts[{i}].tris]).then(r=>Array.from(r.arrays[0]))")) for i in range(2)]
             ok[f'police_{f}_etanche'] = good
         await pg.evaluate("window.__etabli.change(p=>{})")
         ok['pas_d_erreur'] = errs == []

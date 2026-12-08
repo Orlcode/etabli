@@ -186,13 +186,26 @@ function settle(tris, tol) {
   return tris;
 }
 
-export function healTJunctions(input) {
+// Répare un maillage et dit ce qui reste : { tris, open } (open = nombre de sommets encore
+// au bord d'une arête ouverte ou en trop ; 0 = étanche). S'arrête dès qu'une passe ne
+// progresse plus, ou quand le temps (deadline, en ms) est écoulé : un gros maillage ne
+// peut donc pas bloquer l'export. onProgress(texte) permet d'afficher l'avancement.
+export function healReport(input, { deadline = 45000, onProgress } = {}) {
+  const t0 = Date.now();
   let tris = settle(input, TOL);
-  // s'il reste des arêtes ouvertes ou en trop : on soude les miettes, puis on recoupe (8 passes au plus)
-  for (let pass = 0; pass < 8; pass++) {
-    const V = openVertices(tris);
-    if (V.size === 0) break;
-    tris = settle(weldOpen(tris, V), 1.5 * WELD * 2 ** Math.min(pass, 0)); // tolérance qui grandit si ça résiste
+  let V = openVertices(tris);
+  let best = { tris, open: V.size }, stuck = 0;
+  const maxPass = input.length > 9 * 50000 ? 3 : 8; // gros maillage : peu de passes, l'export doit rester raisonnable
+  for (let pass = 0; pass < maxPass && V.size > 0 && Date.now() - t0 < deadline; pass++) {
+    if (onProgress) onProgress(`Réparation du maillage… (${V.size} points à fermer)`);
+    tris = settle(weldOpen(tris, V), 1.5 * WELD);
+    V = openVertices(tris);
+    if (V.size < best.open) { best = { tris, open: V.size }; stuck = 0; } else if (++stuck >= (tris.length > 180000 ? 2 : 8)) break; // sans progrès : on s'arrête vite sur un gros maillage : on s'arrête
   }
-  return tris;
+  tris = best.tris; V = { size: best.open };
+  return { tris, open: V.size };
+}
+
+export function healTJunctions(input) {
+  return healReport(input).tris;
 }
