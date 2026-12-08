@@ -1,0 +1,23 @@
+import { buildShape, polyToTris } from '../shapes.js';
+import { fromPoly, toPoly, union, subtract } from '../csg.js';
+import { volume, bounds } from '../geometry.js';
+const M = new Map();
+const S = (o) => buildShape({ rot:[0,0,0], pos:[0,0,0], mode:'add', ...o }, 0.2, M);
+const vol = (list) => volume(polyToTris(toPoly(list)));
+const box = S({ type:'box', p:{L:40,l:20,H:10,r:0} });
+console.log('box', vol(fromPoly(box)));
+const hole = S({ type:'cyl', mode:'sub', p:{D:5,H:10,Di:0} });
+let t=Date.now(); const r1 = subtract(fromPoly(box), fromPoly(hole));
+console.log('box - trou D5(+0.2 jeu)', vol(r1).toFixed(2), 'attendu ~', (8000 - Math.PI*2.61*2.61*10).toFixed(2), Date.now()-t,'ms');
+const b2 = S({ type:'box', p:{L:40,l:20,H:10,r:0}, pos:[20,0,0] });
+console.log('union 2 pavés décalés', vol(union(fromPoly(box), fromPoly(b2))).toFixed(2), 'attendu 12000');
+const rb = S({ type:'box', p:{L:40,l:20,H:10,r:5} }); console.log('pavé arrondi r5', vol(fromPoly(rb)).toFixed(1), 'attendu', (8000-(4-Math.PI)*25*10).toFixed(1));
+const tube = S({ type:'cyl', p:{D:20,H:10,Di:10} }); console.log('tube', vol(fromPoly(tube)).toFixed(1), 'attendu ~', (Math.PI*(100-25)*10).toFixed(1));
+const cone = S({ type:'cone', p:{D1:20,D2:0,H:15} }); console.log('cone', vol(fromPoly(cone)).toFixed(1), 'attendu ~', (Math.PI*100*15/3).toFixed(1));
+const sph = S({ type:'sphere', p:{D:20} }); console.log('sphere', vol(fromPoly(sph)).toFixed(1), 'attendu ~', (4/3*Math.PI*1000).toFixed(1), bounds(polyToTris(sph)).min);
+const rotb = S({ type:'box', p:{L:40,l:20,H:10,r:0}, rot:[0,90,0], pos:[5,5,2] }); console.log('rot Y90 bornes', rotb.min.map(v=>+v.toFixed(3)), rotb.max.map(v=>+v.toFixed(3)));
+// sphère - sphère + cylindres multiples : robustesse
+let r = fromPoly(sph); t=Date.now();
+for (let i=0;i<6;i++) r = subtract(r, fromPoly(S({type:'cyl',mode:'sub',p:{D:4,H:30,Di:0},pos:[-8+i*3,0,-5], rot:[i*30,0,0]})));
+r = union(r, fromPoly(S({type:'box',p:{L:30,l:4,H:4,r:1},pos:[0,0,-2]})));
+console.log('combo', vol(r).toFixed(1), 'polys', r.length, Date.now()-t, 'ms');

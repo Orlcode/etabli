@@ -1,0 +1,117 @@
+# Établi 3D — Journal de développement
+
+> **À lire en premier par Claude (ou tout développeur) avant de modifier l'appli.**
+> Ce fichier résume ce qui existe, pourquoi c'est fait ainsi, et comment travailler sans rien casser.
+
+## L'appli en bref
+
+- **PWA** (application web installable, hors ligne) pour **Android**, utilisée par le propriétaire du dépôt et un proche.
+  Lien : https://orlcode.github.io/etabli/ — hébergée par **GitHub Pages** (branche `main`, racine).
+- Sert à **créer des pièces simples** à imprimer en 3D et à **modifier des fichiers STL / 3MF** (redimensionner, percer, boucher, remplir, graver…).
+- **Usage privé** : pas de store, pas de compte, pas de serveur. Les projets restent dans le téléphone (IndexedDB).
+  Le site demande aux moteurs de recherche de ne pas le référencer (`robots.txt` + balise `noindex`).
+- **Aucune bibliothèque extérieure** : tout est écrit à la main (vue 3D WebGL, opérations booléennes, lecture/écriture STL/3MF, texte 3D…).
+
+## Règles de travail (à respecter)
+
+1. **Langue et style** : interface et commentaires **en français**, simples, pour un débutant. Tutoyer l'utilisateur.
+   Expliquer avec des mots clairs, traduire tout terme technique entre parenthèses.
+2. **Structure à plat** : tous les fichiers de l'appli à la racine (pas de sous-dossier), sauf `tests/`.
+3. **Pas de dépendance** : ne pas ajouter de bibliothèque ni de CDN. L'appli doit marcher hors ligne.
+4. **Chaque version** :
+   - changer `VERSION` dans `app.js` **et** dans `sw.js` (sinon les téléphones ne se mettent pas à jour) ;
+   - ajouter tout nouveau fichier à la liste `FILES` de `sw.js` ;
+   - lancer **tous les tests** (voir plus bas) ;
+   - noter la version dans l'historique ci-dessous.
+5. **Données personnelles** : le dépôt est **public** : n'y mettre aucun nom, prénom ni information personnelle
+   (même comme valeur par défaut ou dans un test).
+6. **Anciens projets** : ne jamais casser l'ouverture des projets déjà enregistrés dans les téléphones.
+   Les formes anciennes sont complétées à l'ouverture par `normalizeObjects()` (app.js) ; les migrations
+   `migrateV1` / `migrateV2` convertissent les très anciens formats.
+
+## Règles de calcul importantes
+
+- **Position d'une forme = son CENTRE** (X, Y, Z), plus précisément le centre de sa boîte englobante après rotation.
+  « Poser sur le plateau » calcule le Z qui met le dessous à 0.
+  Attention : pour une forme non symétrique tournée (ex. un cône incliné), ce centre n'est pas le milieu de l'axe
+  (voir le calcul de décalage dans `plugHole()`).
+- Une forme qui **ajoute** garde son **dessous fixe** quand on change sa taille ou sa rotation (logique dans `change()`).
+- Les formes sont calculées **dans l'ordre de la liste** : une forme « creuse » retire la matière des formes
+  « ajoute » placées **au-dessus** d'elle ; une forme « ajoute » placée en dessous peut reboucher.
+  Les formes « creuse » s'appliquent à **toutes les couleurs** (parties).
+- **Jeu de la pièce** (0,2 mm par défaut) : ajouté au diamètre / à la largeur des formes qui creusent
+  (`effectiveParams` dans shapes.js), + `SUB_EPS` pour éviter les peaux infiniment fines.
+- **Couleurs** : `part` = numéro de la palette (`PALETTE` dans templates.js, les 6 premières ne doivent pas changer de place)
+  ou code libre `#RRGGBB`. Export 3MF = une pièce par couleur ; export STL = tout fusionné.
+- **Formules** : une case qui commence par `=` est une formule (`expr.js`, **jamais d'eval**), rangée dans `obj.ex`,
+  recalculée à chaque modification à partir des **cotes nommées** (`project.vars`).
+
+## Organisation du code
+
+| Fichier | Rôle |
+|---|---|
+| `index.html`, `style.css` | Écrans et apparence |
+| `app.js` | Chef d'orchestre : état, interface, onglets, annuler/rétablir, mesure, remplissage, export |
+| `viewer.js` | Vue 3D WebGL, gestes (tourner, zoomer, glisser une forme), sélection au doigt, fantôme |
+| `shapes.js` | La mallette : fabrication des formes (pavé, cylindre/tube, cône, sphère, texte, plaque, fichier, trous de vis, prisme…), bords chanfrein/arrondi |
+| `csg.js` | Opérations booléennes maison : union, soustraction, intersection (découpe locale + test « dedans/dehors » par lancer de rayon) |
+| `csg-eval.js` / `csg-worker.js` | Enchaîne les formes ; calcul en arrière-plan (Web Worker) |
+| `polygon.js` | Formes plates : triangulation (oreilles + ponts de trous), extrusion |
+| `text.js` | Texte → volume (canvas + marching squares) ; polices du téléphone + polices importées |
+| `hull.js` | Enveloppe convexe (sert au « Remplissage » rogné à la surface) |
+| `measure.js` | Outil Mesurer : reconnaît trous droits et fraisés (cylindre + cône), axe, diamètre |
+| `templates.js` | Modèles (plaque prénom, support à outils, boîte avec couvercle) + palette de couleurs |
+| `expr.js` | Formules sûres pour les cotes nommées |
+| `geometry.js` | Petits calculs : boîte englobante, volume, rayon |
+| `stl.js`, `threemf.js`, `zip.js` | Lire / écrire STL, 3MF (avec couleurs et pièces multiples), ZIP |
+| `storage.js` | IndexedDB (projets, fichiers importés, polices) + réglages (localStorage) |
+| `sw.js` | Service worker : hors ligne + mises à jour (cache versionné, téléchargement forcé `cache: 'reload'`) |
+
+## Tests
+
+Les tests sont dans `tests/`. Ils demandent Node.js, Python 3 + Playwright et Google Chrome.
+
+```bash
+# 1) Servir l'appli (depuis la racine du dépôt), dans un terminal à part
+python3 -m http.server 8767
+
+# 2) Tests du moteur (Node) — depuis le dossier tests/
+cd tests
+for f in *.mjs; do node "$f"; done      # aucune ligne ne doit contenir OUVERT / FAIL / ✗
+
+# 3) Tests de l'appli dans Chrome (taille téléphone)
+for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] » ou « ERREURS: [] »
+# Variables possibles : ETABLI_URL (défaut http://localhost:8767/), ETABLI_OUT (défaut /tmp/etabli-tests)
+```
+
+`test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
+
+## Historique des versions
+
+| Version | Contenu |
+|---|---|
+| 0.1 | Ouvrir / voir / mesurer / redimensionner / orienter / exporter un STL ou 3MF ; installable, hors ligne |
+| 0.2 | Mallette (pavé, cylindre, trou, cône, sphère, fichier), ajouter / creuser, tableau des cotes, jeu, annuler, calcul en arrière-plan |
+| 0.2.1 | Outil Mesurer + « Boucher ce trou » |
+| 0.2.2 | Position = centre ; correctif des mises à jour (vieux fichiers en cache) |
+| 0.3 | Texte 3D, modèles Plaque prénom et Support à outils, couleurs, export 3MF multicolore |
+| 0.4 | Bords chanfrein/arrondi, répétition grille/cercle, cotes nommées + formules, déplacer au doigt, « Placer ici », modèle Boîte avec couvercle ; 11 corrections après relecture |
+| 0.4.1 | Mesure et bouchage des trous **fraisés** et inclinés |
+| 0.4.2 | « Remplir cette zone » (forme rognée à la surface), polices importées, palette 18 couleurs + couleur libre, panneau réglable, mise en page grand écran |
+| 0.5 | Corbeille rapide sur la forme touchée, réseaux 3D (grille X/Y/Z, arc), symétrie (miroir), trous de vis M2–M8, prisme, mode « ∩ Commun » |
+| 0.5.1 | Texte par défaut de la plaque : « Prénom » (pas de donnée personnelle dans le dépôt) ; tests ajoutés au dépôt ; ce journal |
+
+## Idées en attente (proposées, pas encore faites)
+
+- **« Remplir cette zone » automatique** : mesurer la taille du creux et y ajuster le remplissage (aujourd'hui : pavé de 10 mm à agrandir à la main).
+- **Bouton « Vérifier les mises à jour »** dans les Réglages (`registration.update()` du service worker).
+- **« Partager le projet »** : un fichier `.etabli` (formes, cotes nommées, modèle) qu'un autre téléphone peut ouvrir et modifier.
+- Masquer ou adapter certaines options selon le contexte (déjà fait : bords cachés pour un tube).
+- Une forme invalide bloque toute la pièce (`compute()` s'arrête à la première erreur) : on pourrait l'ignorer et la signaler.
+- Limiter les cotes saisies à la taille du plateau (au-delà de ~2000 mm, les calculs perdent en précision).
+
+## Publication
+
+- Claude peut publier directement : commit + push sur `main` (ou une branche + pull request à fusionner).
+- GitHub Pages met le site à jour en 1–2 minutes ; les téléphones récupèrent la version à la prochaine ouverture
+  avec réseau, et elle s'active au retour à la liste des projets.

@@ -36,7 +36,7 @@ export const TEMPLATES = {
     icon: '🏷',
     desc: 'Texte en relief sur une plaque, cadre lisse ou festonné, en 1 ou 3 couleurs.',
     params: [
-      { k: 'txt', label: 'Texte', kind: 'text', def: 'Léonie' },
+      { k: 'txt', label: 'Texte', kind: 'text', def: 'Prénom' },
       { k: 'font', label: 'Police', kind: 'font', def: 'ronde' },
       { k: 'bold', label: 'Lettres épaisses (gras)', kind: 'bool', def: true },
       { k: 'shape', label: 'Forme', kind: 'select', def: 'feston', options: [['feston', 'Festonnée (vagues)'], ['rect', 'Rectangle arrondi'], ['oval', 'Ovale']] },
