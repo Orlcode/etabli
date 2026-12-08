@@ -53,7 +53,7 @@
 | `index.html`, `style.css` | Écrans et apparence |
 | `app.js` | Chef d'orchestre : état, interface, onglets, annuler/rétablir, mesure, remplissage, export |
 | `viewer.js` | Vue 3D WebGL, gestes (tourner, zoomer, glisser une forme), sélection au doigt, fantôme |
-| `shapes.js` | La mallette : fabrication des formes (pavé, cylindre/tube, cône, sphère, texte, plaque, fichier, trous de vis, prisme…), bords chanfrein/arrondi |
+| `shapes.js` | La mallette : fabrication des formes (pavé, cylindre/tube, cône, sphère, texte, plaque, fichier, trous de vis, prisme, filetage…), bords chanfrein/arrondi |
 | `csg.js` | Opérations booléennes maison : union, soustraction, intersection (découpe locale + test « dedans/dehors » par lancer de rayon) |
 | `csg-eval.js` / `csg-worker.js` | Enchaîne les formes ; calcul en arrière-plan (Web Worker) |
 | `polygon.js` | Formes plates : triangulation (oreilles + ponts de trous), extrusion |
@@ -67,7 +67,17 @@
 | `storage.js` | IndexedDB (projets, fichiers importés, polices) + réglages (localStorage) |
 | `sw.js` | Service worker : hors ligne + mises à jour (cache versionné, téléchargement forcé `cache: 'reload'`) |
 
+## Filetages (v0.6)
+
+- Type `thread` dans `shapes.js` (`makeThread`) : une seule surface en hélice (grille de points dont les lignes suivent l'hélice), coupée net aux deux bouts. Pas de calcul booléen pour fabriquer le filet.
+- « Filetage » = mode ajoute (vis) ; « Taraudage » = même forme en mode creuse (le jeu s'ajoute au Ø, le Ø intérieur est ignoré). Pour une vis imprimée qui entre dans un taraudage imprimé : mêmes Ø, pas et profil, jeu 0,3–0,4 mm (le test `thread.mjs` vérifie qu'à 0,2 mm une vis M10 ne chevauche pas son écrou).
+- Cotes : Ø extérieur `D`, pas `P`, longueur `H`, tours `T` (0 = toute la longueur, filet en haut), Ø intérieur `Di`. Réglages : profil, nombre d'entrées (1–4), sens, chanfrein.
+- `setParam()` refuse une cote qui rend le filet impossible (message de `makeThread`).
+- Le filet à gauche est le miroir du filet à droite.
+- Non testé sur un vrai Android ni imprimé : les tests tournent dans Chrome (taille téléphone, rendu logiciel).
+
 ## Tests
+
 
 Les tests sont dans `tests/`. Ils demandent Node.js, Python 3 + Playwright et Google Chrome.
 
@@ -84,7 +94,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 # Variables possibles : ETABLI_URL (défaut http://localhost:8767/), ETABLI_OUT (défaut /tmp/etabli-tests)
 ```
 
-`test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
+`thread.mjs` (moteur) et `test_v6.py` (appli) couvrent les filetages. `test_v42.py` importe une police de test : adapter le chemin `FONT` à une police .ttf présente sur la machine.
 
 ## Historique des versions
 
@@ -100,6 +110,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.4.2 | « Remplir cette zone » (forme rognée à la surface), polices importées, palette 18 couleurs + couleur libre, panneau réglable, mise en page grand écran |
 | 0.5 | Corbeille rapide sur la forme touchée, réseaux 3D (grille X/Y/Z, arc), symétrie (miroir), trous de vis M2–M8, prisme, mode « ∩ Commun » |
 | 0.5.1 | Texte par défaut de la plaque : « Prénom » (pas de donnée personnelle dans le dépôt) ; tests ajoutés au dépôt ; ce journal |
+| 0.6 | **Filetages** : forme « Filetage » (vis) et « Taraudage » (écrou), pas, longueur, nombre de tours, 1 à 4 filets, sens droite/gauche, profil métrique 60° ou trapèze 30°, chanfrein d'entrée, boutons M3 à M30 |
 
 ## Idées en attente (proposées, pas encore faites)
 

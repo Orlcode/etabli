@@ -17,7 +17,7 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { SHAPES, SCREWS, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile } from './shapes.js';
+import { SHAPES, SCREWS, THREAD_SIZES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
@@ -26,7 +26,7 @@ import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.5.1';
+export const VERSION = '0.6.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -285,11 +285,11 @@ async function migrateV1(old) {
 //  ATELIER : création des formes
 // =====================================================================
 function makeObject(kind, project) {
-  const type = kind === 'hole' ? 'cyl' : kind;
-  const through = kind === 'hole' || kind === 'screw'; // trous : traversent la pièce
+  const type = kind === 'hole' ? 'cyl' : kind === 'tap' ? 'thread' : kind;
+  const through = kind === 'hole' || kind === 'screw' || kind === 'tap'; // trous : traversent la pièce
   const def = SHAPES[type];
   const p = Object.fromEntries(def.params.map(([k, , v]) => [k, v]));
-  const label = kind === 'hole' ? 'Trou' : def.label;
+  const label = kind === 'hole' ? 'Trou' : kind === 'tap' ? 'Taraudage' : def.label;
   const count = project.objects.filter((o) => o.name.startsWith(label)).length + 1;
   const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', part: 0, p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
   if (def.fields) obj.f = defaultFields(type);
@@ -568,6 +568,34 @@ function screwHint(o) {
   return sec;
 }
 
+// Filetage : nom « M10 × 1,5 » si c'est une taille courante
+function threadName(p) {
+  const std = Object.entries(THREAD_SIZES).find(([m, pas]) => +m.slice(1) === p.D && pas === p.P);
+  return std ? `${std[0]} × ${fmt(p.P)}` : `Ø${fmt(p.D)} pas ${fmt(p.P)}`;
+}
+
+// Filetage : rappel des cotes et tailles courantes en un toucher
+function threadHint(o) {
+  const f = { ...defaultFields('thread'), ...(o.f || {}) };
+  const p = o.p, pr = threadProfile(p.P, f.prof);
+  const lead = p.P * (+f.starts || 1);
+  const turns = (p.T > 0 ? Math.min(p.T * lead, p.H) : p.H) / lead;
+  const sub = o.mode === 'sub';
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Tailles courantes (pas ISO)' }));
+  const row = el('div', { class: 'thread-sizes' });
+  for (const [m, pas] of Object.entries(THREAD_SIZES)) {
+    const on = +m.slice(1) === p.D && pas === p.P;
+    row.append(el('button', { class: `mini${on ? ' on' : ''}`, textContent: m, onclick: () => change((pj) => { const t = find(pj, o.id); t.p.D = +m.slice(1); t.p.P = pas; if (t.ex) { delete t.ex['p.D']; delete t.ex['p.P']; if (!Object.keys(t.ex).length) delete t.ex; } }) }));
+  }
+  sec.append(row);
+  const txt = `Ø du fond du filet : ${fmt(p.D - 2 * pr.depth)} mm (profondeur ${fmt(pr.depth)} mm). ${fmt(Math.round(turns * 10) / 10)} tours${p.T > 0 ? ' en haut de la forme (tourne-la de 180° pour les avoir en bas)' : ''}.`;
+  const tip = sub
+    ? ' Taraudage : le jeu de la pièce s\'ajoute au diamètre. Pour une vis imprimée, mets un jeu de 0,3 à 0,4 mm.'
+    : ' Pour qu\'une vis imprimée entre dans un taraudage imprimé : même Ø, même pas, même profil, et un jeu de 0,3 à 0,4 mm.';
+  sec.append(el('p', { class: 'hint small', textContent: txt + tip + (p.D < 6 && f.prof === 'iso' ? ' En dessous de M6, le filet imprimé est fragile : un trou « taraudé » (Trou de vis) ou un insert tient souvent mieux.' : '') }));
+  return sec;
+}
+
 // =====================================================================
 //  CALCUL DE LA PIÈCE (en arrière-plan)
 // =====================================================================
@@ -711,6 +739,7 @@ function describe(o) {
     case 'plate': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}${p.fw > 0 ? ' · cadre' : ''}${p.wave > 0 ? ' · vagues' : ''}`;
     case 'prism': { const f = { ...defaultFields('prism'), ...(o.f || {}) }; return `${f.n} côtés · ${fmt(p.S)} ${f.meas === 'corners' ? 'sur angles' : 'sur plats'} × ${fmt(p.H)}${p.Di > 0 ? ` · trou Ø${fmt(p.Di)}` : ''}`; }
     case 'screw': { const f = { ...defaultFields('screw'), ...(o.f || {}) }; return `${f.size} ${SCREW_KINDS[f.kind] || ''} · prof. ${fmt(p.H)}`; }
+    case 'thread': { const f = { ...defaultFields('thread'), ...(o.f || {}) }; return `${threadName(p)} × ${fmt(p.H)}${f.prof === 'trap' ? ' · trapèze' : ''}${+f.starts > 1 ? ` · ${f.starts} filets` : ''}${f.hand === 'left' ? ' · à gauche' : ''}${p.Di > 0 && o.mode !== 'sub' ? ` · creux Ø${fmt(p.Di)}` : ''}`; }
     default: return '';
   }
 }
@@ -775,7 +804,7 @@ function numRow(label, value, unit, step, onSet, formula = null, onFormula = nul
     el('div', { class: 'num' }, btn('−', -1), input, btn('+', 1)), el('span', { class: 'unit', textContent: unit }));
 }
 
-const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave', 'Hh']); // cotes qui peuvent valoir 0
+const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave', 'Hh', 'T']); // cotes qui peuvent valoir 0
 
 // Une cote de dimension est-elle possible ? Renvoie un message d'erreur, ou null.
 // (Sert pour les cotes tapées, celles calculées par formule et les modèles.)
@@ -838,13 +867,16 @@ function renderDims() {
   }
 
   if (o.type === 'screw') form.append(screwHint(o));
+  if (o.type === 'thread') form.append(threadHint(o));
 
   // Dimensions
   const dims = el('div', { class: 'section' }, el('h4', { textContent: 'Dimensions' }));
   for (const [k, label] of def.params) {
     if (o.type === 'cyl' && o.p.Di > 0 && (k === 'c' || k === 'cb')) continue; // pas de bords travaillés sur un tube
     if (o.type === 'screw' && k === 'Hh' && !['lame', 'ecrou'].includes(o.f?.kind)) continue; // seulement lamage et écrou
-    dims.append(objRow(o, `p.${k}`, label, 'mm', 1, (v) => setParam(o.id, k, v, `p.${k}`)));
+    if (o.type === 'thread' && k === 'Di' && o.mode === 'sub') continue; // un taraudage n'a pas de Ø intérieur
+    const thr = o.type === 'thread';
+    dims.append(objRow(o, `p.${k}`, label, thr && k === 'T' ? 'tours' : 'mm', thr && k === 'P' ? 0.25 : 1, (v) => setParam(o.id, k, v, `p.${k}`)));
   }
   if (o.type === 'mesh') {
     dims.append(el('button', {
@@ -1057,6 +1089,9 @@ function setParam(id, k, v, path) {
   if (v < 0 || (v === 0 && !MIN_ZERO.has(k))) { toast('Cote invalide : elle doit être plus grande que 0.', true); return renderDims(); }
   if (v > 5000) { toast('Cote trop grande.', true); return renderDims(); }
   if (k === 'Di' && v > 0 && v >= o.p.D) { toast('Le Ø intérieur doit être plus petit que le diamètre.', true); return renderDims(); }
+  if (o.type === 'thread') { // filetage impossible (pas trop grand…) : on refuse tout de suite, avec la raison
+    try { buildShape({ ...o, p: { ...o.p, [k]: v } }, 0, state.meshes); } catch (e) { toast(e.message, true); return renderDims(); }
+  }
   change((p) => {
     const t = find(p, id);
     if (path && t.ex) { delete t.ex[path]; if (!Object.keys(t.ex).length) delete t.ex; }

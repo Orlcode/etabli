@@ -69,6 +69,15 @@ export const SHAPES = {
       ['kind', 'Type de trou', 'select', 'passage', [['passage', 'Passage (la vis traverse)'], ['fraise', 'Fraisé (tête plate, 90°)'], ['lame', 'Lamé (tête cylindrique noyée)'],
         ['ecrou', 'Logement d\'écrou hexagonal'], ['insert', 'Insert à chaud (laiton)'], ['taraude', 'Taraudé (la vis se visse dans le plastique)']]]],
   },
+  thread: {
+    label: 'Filetage', icon: '≋',
+    params: [['D', 'Ø extérieur du filet', 10], ['P', 'Pas (distance entre deux filets)', 1.5], ['H', 'Longueur', 15],
+      ['T', 'Tours de filet (0 = toute la longueur)', 0], ['Di', 'Ø intérieur (0 = plein)', 0]],
+    fields: [['prof', 'Profil du filet', 'select', 'iso', [['iso', 'Métrique 60° (vis, écrous)'], ['trap', 'Trapèze 30° (serrage, gros pas)']]],
+      ['starts', 'Nombre de filets (entrées)', 'select', '1', [['1', '1 (normal)'], ['2', '2 (bocal, vissage rapide)'], ['3', '3'], ['4', '4']]],
+      ['hand', 'Sens', 'select', 'right', [['right', 'À droite (normal)'], ['left', 'À gauche (inversé)']]],
+      ['cham', 'Chanfrein d\'entrée aux bouts', 'bool', true]],
+  },
   plate: {
     label: 'Plaque', icon: '▭',
     params: [['L', 'Longueur (X)', 120], ['l', 'Largeur (Y)', 40], ['H', 'Épaisseur', 2], ['r', 'Arrondi des angles', 6], ['fw', 'Largeur du cadre (0 = pleine)', 0], ['wave', 'Taille des vagues (0 = lisse)', 0]],
@@ -424,6 +433,116 @@ function makeScrew(p, f, j) {
   return b.done();
 }
 
+// --- Filetage (vis ou taraudage) -------------------------------------
+// Pas ISO « gros » des tailles métriques courantes (mm)
+export const THREAD_SIZES = { M3: 0.5, M4: 0.7, M5: 0.8, M6: 1, M8: 1.25, M10: 1.5, M12: 1.75, M16: 2, M20: 2.5, M24: 3, M30: 3.5 };
+
+// Profil d'un filet sur UN pas, de bas en haut : largeur du fond (creux),
+// du flanc, du sommet, et profondeur du filet.
+//  - métrique ISO 60° : sommet P/8, fond P/4, profondeur 0,541 × P
+//  - trapèze 30°      : sommet ≈ fond ≈ 0,366 × P, profondeur P/2
+export function threadProfile(P, prof) {
+  if (prof === 'trap') { const depth = P / 2, flank = depth * Math.tan(Math.PI / 12); return { root: (P - 2 * flank) / 2, flank, crest: (P - 2 * flank) / 2, depth }; }
+  return { root: P / 4, flank: (5 * P) / 16, crest: P / 8, depth: (5 * Math.sqrt(3) * P) / 16 };
+}
+
+// Le filet est une « surface en hélice » : une grille de points dont les
+// lignes suivent l'hélice (une ligne par coin du profil) et les colonnes
+// font le tour. Les points qui sortent de la longueur sont ramenés sur le
+// dessus ou le dessous : le filet est coupé net aux deux bouts.
+// mode 'sub' (taraudage) : hors de la zone filetée, le trou est au Ø
+// extérieur (la vis passe), et le chanfrein évase l'entrée.
+function makeThread(p, f, mode) {
+  const P = p.P, H = p.H, R = p.D / 2;
+  if (!(P > 0.1)) throw new Error('Pas du filet trop petit (0,1 mm minimum).');
+  const pr = threadProfile(P, f.prof);
+  const rMin = R - pr.depth;
+  if (rMin < 0.3) throw new Error('Pas trop grand pour ce diamètre : le filet serait plus profond que la vis.');
+  const ri = mode === 'sub' ? 0 : (p.Di || 0) / 2; // un taraudage n'a pas de Ø intérieur
+  if (ri > 0 && ri > rMin - 0.3) throw new Error('Ø intérieur trop grand : il doit rester au moins 0,6 mm sous le fond du filet.');
+  const starts = Math.max(1, Math.min(4, Math.round(+f.starts || 1)));
+  const lead = P * starts; // avance en un tour
+  const z0 = -H / 2, z1 = H / 2;
+  const sub = mode === 'sub';
+  const zt = p.T > 0 ? Math.max(z0, z1 - p.T * lead) : z0; // début de la zone filetée (le filet est en haut)
+  const plainR = sub ? R : rMin;
+
+  // Coins du profil sur un pas : [décalage le long de l'axe, rayon],
+  // découpés plus fin si chanfrein (pour bien suivre la pente du biseau)
+  const keys = [[0, rMin], [pr.root, rMin], [pr.root + pr.flank, R], [pr.root + pr.flank + pr.crest, R]];
+  const rows = []; // [u, rayon] sur un pas
+  for (let k = 0; k < 4; k++) {
+    const [u0, r0] = keys[k], [u1, r1] = k < 3 ? keys[k + 1] : [P, rMin];
+    const m = f.cham ? Math.max(1, Math.ceil((u1 - u0) / (P / 8) - 1e-9)) : 1;
+    for (let s = 0; s < m; s++) rows.push([u0 + ((u1 - u0) * s) / m, r0 + ((r1 - r0) * s) / m]);
+  }
+  const K = rows.length;
+  const radiusAt = (u) => { // rayon du profil pour un décalage u (périodique)
+    u = ((u % P) + P) % P;
+    for (let k = 0; k < 4; k++) {
+      const [u0, r0] = keys[k], [u1, r1] = k < 3 ? keys[k + 1] : [P, rMin];
+      if (u <= u1 + 1e-12) return u1 - u0 > 1e-12 ? r0 + ((r1 - r0) * (u - u0)) / (u1 - u0) : r1;
+    }
+    return rMin;
+  };
+  const cham = (r, z) => { // zone filetée + biseau d'entrée à 45°
+    if (z < zt - 1e-9) r = plainR;
+    if (f.cham) {
+      const dz = Math.min(z1 - z, zt > z0 + 1e-9 ? Infinity : z - z0);
+      r = sub ? Math.max(r, R - dz) : Math.min(r, rMin + dz);
+    }
+    return r;
+  };
+
+  const n = Math.max(48, Math.ceil(segments(2 * R) / 4) * 4); // colonnes sur un tour
+  const jlo = Math.floor((z0 - lead - P) / P) * K, jhi = Math.ceil((z1 + lead + P) / P) * K;
+  const cols = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a), rise = (i / n) * lead;
+    const col = [];
+    for (let j = jlo; j <= jhi; j++) {
+      const per = Math.floor(j / K), row = rows[j - per * K];
+      let z = per * P + row[0] + rise, r = row[1];
+      if (z <= z0) { z = z0; r = radiusAt(z0 - rise); } else if (z >= z1) { z = z1; r = radiusAt(z1 - rise); }
+      r = cham(r, z);
+      col.push([r * ca, r * sa, z]);
+    }
+    cols.push(col);
+  }
+
+  const b = new Builder();
+  const same = (u, v) => u[0] === v[0] && u[1] === v[1] && u[2] === v[2];
+  const tri = (A, B, C) => { if (!same(A, B) && !same(B, C) && !same(A, C)) b.add([A, B, C]); };
+  const last = jhi - jlo;
+  // Surface du filet : chaque colonne reliée à la suivante ; la dernière
+  // rejoint la première décalée d'un tour (une avance = K × filets lignes)
+  for (let i = 0; i < n; i++) {
+    const A = cols[i], wrap = i === n - 1, B = cols[wrap ? 0 : i + 1], sh = wrap ? K * starts : 0;
+    for (let j = 0; j + 1 + sh <= last; j++) {
+      tri(A[j], B[j + sh], B[j + 1 + sh]);
+      tri(A[j], B[j + 1 + sh], A[j + 1]);
+    }
+  }
+  // Dessous et dessus : les points ramenés sur les bouts forment le contour
+  const bot = cols.map((c) => c[0]), top = cols.map((c) => c[last]);
+  if (ri > 0) {
+    const inner = (z) => Array.from({ length: n }, (_, i) => { const a = (i / n) * Math.PI * 2; return [ri * Math.cos(a), ri * Math.sin(a), z]; });
+    const ib = inner(z0), it = inner(z1);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      tri(top[i], top[j], it[j]); tri(top[i], it[j], it[i]);
+      tri(ib[i], ib[j], bot[j]); tri(ib[i], bot[j], bot[i]);
+      tri(ib[j], ib[i], it[i]); tri(ib[j], it[i], it[j]);
+    }
+  } else {
+    const ct = [0, 0, z1], cb = [0, 0, z0];
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; tri(ct, top[i], top[j]); tri(cb, bot[j], bot[i]); }
+  }
+  const poly = b.done();
+  if (f.hand === 'left') return mirrorPoly({ ...poly, min: [0, 0, 0], max: [0, 0, 0] }, 1, 0); // filet à gauche = filet à droite vu dans un miroir
+  return poly;
+}
+
 // --- Symétrie (miroir) ------------------------------------------------
 // Retourne la forme par rapport au plan « axe = at » (axe 0 = X, 1 = Y, 2 = Z).
 // Chaque face doit aussi être parcourue à l'envers, sinon elle regarderait
@@ -544,6 +663,7 @@ export function buildShape(obj, jeu, meshes) {
     case 'plate': poly = makePlate(p, f); break;
     case 'prism': poly = makePrism(p, f); break;
     case 'screw': poly = makeScrew(p, f, p.j || 0); break;
+    case 'thread': poly = makeThread(p, f, obj.mode); break;
     case 'mesh': {
       const base = meshes.get(obj.meshId);
       if (!base) throw new Error('Fichier de la forme introuvable.');
@@ -599,7 +719,7 @@ export function nominalSize(obj) {
   switch (obj.type) {
     case 'box': case 'mesh': case 'plate': return [p.L, p.l, p.H];
     case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold); return [t.width, t.height, p.H]; }
-    case 'cyl': case 'sphere': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
+    case 'cyl': case 'sphere': case 'thread': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
     case 'prism': { const f = { ...defaultFields('prism'), ...(obj.f || {}) }; const d = 2 * prismRadius(p.S, +f.n, f.meas); return [d, d, p.H]; }
     case 'screw': { const d = screwMaxD({ ...defaultFields('screw'), ...(obj.f || {}) }); return [d, d, p.H]; }

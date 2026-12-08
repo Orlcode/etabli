@@ -6,7 +6,7 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.5.0)
+## Fonctions (v0.6.0)
 
 **Modèles prêts à remplir** (onglet « Modèle ») :
 - **Plaque prénom** : texte en relief (polices du téléphone), forme festonnée / rectangle / ovale, cadre, trous de fixation, 3 couleurs (cadre, fond, lettres).
@@ -19,6 +19,7 @@ Lien : https://orlcode.github.io/etabli/
 **La mallette** : Pavé (avec arrondi des angles), Cylindre / Tube, Trou, Cône, Sphère, Texte (relief ou gravure), **Prisme** (3 à 12 côtés, cote sur plats ou sur angles, trou central), **Trou de vis**, et Fichier (un STL/3MF comme forme).
 - Chaque forme **ajoute** de la matière, la **creuse**, ou garde seulement le **commun** (intersection : de la pièce, il ne reste que ce qui est aussi dans la forme). Les formes sont calculées dans l'ordre de la liste.
 - **Trou de vis** M2 à M8 : passage, fraisé (90°), lamé, logement d'écrou hexagonal, insert laiton à chaud, taraudé. Les diamètres viennent d'un tableau (`SCREWS` dans `shapes.js`), le jeu de la pièce s'y ajoute. Bouton pour mettre la tête en haut ou en bas.
+- **Filetage** (vis) et **Taraudage** (écrou) : Ø extérieur, pas, longueur, nombre de tours, 1 à 4 filets, sens droite ou gauche, profil métrique 60° ou trapèze 30°, chanfrein d'entrée ; boutons M3 à M30. Pour une vis et un écrou imprimés : mêmes Ø, pas et profil, et un jeu de 0,3 à 0,4 mm.
 - **Répétition** : en grille (X, Y et Z, une seule ligne = réseau linéaire) ou en cercle (nombre, rayon, angle total : tour complet ou arc).
 - **Symétrie (miroir)** par le plan X, Y et/ou Z, à la position choisie ; la copie retournée suit l'original.
 - **Corbeille rapide** : quand une forme est choisie dans la vue 3D, un bouton 🗑 apparaît à côté d'elle pour la supprimer (↶ pour annuler).
