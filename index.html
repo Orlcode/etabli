@@ -77,6 +77,7 @@
     <div class="overlay-calc" id="overlay-calc" hidden>Calcul…</div>
     <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue">⤢</button>
     <button class="view-btn second" id="measure-btn" aria-label="Mesurer">📏</button>
+    <button class="quick-del" id="quick-del" aria-label="Supprimer la forme choisie" title="Supprimer cette forme" hidden>🗑</button>
     <div class="measure-card" id="measure-card" hidden>
       <div id="measure-text"></div>
       <div class="measure-actions">
@@ -113,6 +114,8 @@
         <button data-add="cone"><span>△</span>Cône</button>
         <button data-add="sphere"><span>●</span>Sphère</button>
         <button data-add="text"><span>A</span>Texte</button>
+        <button data-add="prism"><span>⬡</span>Prisme</button>
+        <button data-add="screw" class="sub"><span>⊕</span>Trou de vis</button>
         <label for="file-add"><span>⬢</span>Fichier</label>
       </div>
       <input type="file" id="file-add" hidden>

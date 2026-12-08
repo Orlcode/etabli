@@ -9,9 +9,15 @@
 //  ne se croisent pas), pas besoin du calcul lourd :
 //   - ajouter  → on met simplement les deux ensemble
 //   - creuser  → il n'y a rien à creuser, on passe
+//   - garder le commun → il ne reste rien
+//
+//  Mode « garder le commun » (intersection) : on ne garde de la pièce que
+//  ce qui est aussi dans la forme. Les copies d'une même forme (répétition,
+//  symétrie) portent le même « grp » : elles sont d'abord réunies, puis
+//  la pièce est coupée une seule fois par l'ensemble.
 // =====================================================================
 
-import { fromPoly, toPoly, union, subtract } from './csg.js';
+import { fromPoly, toPoly, union, subtract, intersect } from './csg.js';
 import { polyToTris } from './shapes.js';
 
 const overlap = (a, b) =>
@@ -23,7 +29,24 @@ const overlap = (a, b) =>
 export function evaluate(shapes) {
   let result = null; // liste de polygones
   let box = null; // carton du résultat
-  for (const s of shapes) {
+  for (let i = 0; i < shapes.length; i++) {
+    const s = shapes[i];
+    if (s.mode === 'int') {
+      // Toutes les copies de la même forme, réunies
+      let tool = fromPoly(s);
+      const tb = { min: s.min.slice(), max: s.max.slice() };
+      while (s.grp != null && i + 1 < shapes.length && shapes[i + 1].mode === 'int' && shapes[i + 1].grp === s.grp) {
+        const c = shapes[++i];
+        tool = overlap(tb, c) ? union(tool, fromPoly(c)) : tool.concat(fromPoly(c));
+        for (let k = 0; k < 3; k++) { tb.min[k] = Math.min(tb.min[k], c.min[k]); tb.max[k] = Math.max(tb.max[k], c.max[k]); }
+      }
+      if (!result) continue; // rien avant : rien à garder
+      if (!overlap(box, tb)) { result = null; box = null; continue; }
+      result = intersect(result, tool);
+      for (let k = 0; k < 3; k++) { box.min[k] = Math.max(box.min[k], tb.min[k]); box.max[k] = Math.min(box.max[k], tb.max[k]); }
+      if (!result.length) { result = null; box = null; }
+      continue;
+    }
     if (s.mode === 'add') {
       if (!result) { result = fromPoly(s); box = { min: s.min.slice(), max: s.max.slice() }; continue; }
       if (!overlap(box, s)) result = result.concat(fromPoly(s));
@@ -37,11 +60,11 @@ export function evaluate(shapes) {
 }
 
 // Calcul par « partie » (une partie = une couleur d'impression).
-// Chaque partie garde ses formes « ajouter » ; les formes « creuser »
-// s'appliquent à toutes les parties (un trou traverse tout).
+// Chaque partie garde ses formes « ajouter » ; les formes « creuser » et
+// « garder le commun » s'appliquent à toutes les parties (un trou traverse tout).
 export function evaluateParts(shapes) {
   const parts = [];
   for (const s of shapes) if (s.mode === 'add' && !parts.includes(s.part || 0)) parts.push(s.part || 0);
   if (parts.length <= 1) return [{ part: parts[0] || 0, tris: evaluate(shapes) }];
-  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode === 'sub' || (s.part || 0) === p)) }));
+  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode !== 'add' || (s.part || 0) === p)) }));
 }

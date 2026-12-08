@@ -237,6 +237,7 @@ export class Viewer {
     const eye = this.eye();
     const proj = perspective(Math.PI / 4, w / h, this.dist / 200, this.dist * 20 + 2000);
     const mvp = mul4(proj, lookAt(eye, this.target, [0, 0, 1]));
+    this.mvp = mvp; // gardée pour toScreen()
 
     // 1) Plateau : surface + quadrillage
     gl.useProgram(this.lineProg);
@@ -304,6 +305,21 @@ export class Viewer {
       gl.enable(gl.DEPTH_TEST);
       gl.disableVertexAttribArray(an);
     }
+    // Les boutons posés sur la vue (ex. la corbeille) suivent la caméra
+    this.onRender?.();
+  }
+
+  // Où apparaît un point de la scène sur l'écran ? (en pixels, depuis le
+  // coin haut-gauche de la vue). null si le point est derrière la caméra.
+  toScreen([x, y, z]) {
+    const m = this.mvp;
+    if (!m) return null;
+    const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+    if (w <= 1e-6) return null;
+    const nx = (m[0] * x + m[4] * y + m[8] * z + m[12]) / w;
+    const ny = (m[1] * x + m[5] * y + m[9] * z + m[13]) / w;
+    const c = this.canvas;
+    return { x: ((nx + 1) / 2) * c.clientWidth, y: ((1 - ny) / 2) * c.clientHeight };
   }
 
   // Petite image de la vue, pour la liste des projets

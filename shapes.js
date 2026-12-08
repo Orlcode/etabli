@@ -56,6 +56,19 @@ export const SHAPES = {
     // Réglages qui ne sont pas des nombres
     fields: [['txt', 'Texte', 'text', 'Texte'], ['font', 'Police', 'font', 'classique'], ['bold', 'Gras', 'bool', false]],
   },
+  prism: {
+    label: 'Prisme', icon: '⬡',
+    params: [['S', 'Cote (sur plats ou sur angles)', 20], ['H', 'Hauteur', 10], ['Di', 'Ø trou central (0 = plein)', 0]],
+    fields: [['n', 'Nombre de côtés', 'select', '6', [['3', '3 (triangle)'], ['4', '4 (carré)'], ['5', '5'], ['6', '6 (hexagone)'], ['8', '8 (octogone)'], ['10', '10'], ['12', '12']]],
+      ['meas', 'La cote est mesurée', 'select', 'flats', [['flats', 'Sur plats (comme une clé)'], ['corners', 'Sur angles (pointe à pointe)']]]],
+  },
+  screw: {
+    label: 'Trou de vis', icon: '⊕',
+    params: [['H', 'Profondeur du trou', 10], ['Hh', 'Profondeur du logement (0 = auto)', 0]],
+    fields: [['size', 'Vis', 'select', 'M3', [['M2', 'M2'], ['M2.5', 'M2,5'], ['M3', 'M3'], ['M4', 'M4'], ['M5', 'M5'], ['M6', 'M6'], ['M8', 'M8']]],
+      ['kind', 'Type de trou', 'select', 'passage', [['passage', 'Passage (la vis traverse)'], ['fraise', 'Fraisé (tête plate, 90°)'], ['lame', 'Lamé (tête cylindrique noyée)'],
+        ['ecrou', 'Logement d\'écrou hexagonal'], ['insert', 'Insert à chaud (laiton)'], ['taraude', 'Taraudé (la vis se visse dans le plastique)']]]],
+  },
   plate: {
     label: 'Plaque', icon: '▭',
     params: [['L', 'Longueur (X)', 120], ['l', 'Largeur (Y)', 40], ['H', 'Épaisseur', 2], ['r', 'Arrondi des angles', 6], ['fw', 'Largeur du cadre (0 = pleine)', 0], ['wave', 'Taille des vagues (0 = lisse)', 0]],
@@ -288,6 +301,151 @@ function makeText(p, f) {
   return b.done();
 }
 
+// --- Prisme à n côtés (hexagone, triangle…) ----------------------------
+// Rayon du cercle qui passe par les pointes, selon la façon de mesurer
+export function prismRadius(S, n, meas) {
+  return meas === 'corners' ? S / 2 : S / 2 / Math.cos(Math.PI / n);
+}
+
+function prismOutline(R, n) {
+  // Un côté plat en bas (parallèle à X) : plus naturel pour un écrou posé
+  const a0 = -Math.PI / 2 + Math.PI / n;
+  return Array.from({ length: n }, (_, i) => { const a = a0 + (i / n) * Math.PI * 2; return [R * Math.cos(a), R * Math.sin(a)]; });
+}
+
+function makePrism(p, f) {
+  const n = Math.max(3, Math.min(64, Math.round(+f.n || 6)));
+  const R = prismRadius(p.S, n, f.meas);
+  const b = new Builder();
+  const outer = prismOutline(R, n);
+  const ri = (p.Di || 0) / 2;
+  if (!(ri > 0) || ri >= R * Math.cos(Math.PI / n) - 0.01) { extrude(b, outer, -p.H / 2, p.H / 2); return b.done(); }
+  // Avec un trou rond au centre : chaque côté du prisme est relié au morceau de cercle en face
+  const k = Math.max(2, Math.ceil(segments(2 * ri) / n)); // morceaux de cercle par côté
+  const outerPts = [], innerPts = [];
+  for (let i = 0; i < n; i++) {
+    const A = outer[i], B = outer[(i + 1) % n];
+    const aA = Math.atan2(A[1], A[0]);
+    for (let s = 0; s < k; s++) {
+      const t = s / k;
+      outerPts.push([A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t]);
+      const a = aA + (t * 2 * Math.PI) / n;
+      innerPts.push([ri * Math.cos(a), ri * Math.sin(a)]);
+    }
+  }
+  ringSolid(b, outerPts, innerPts, -p.H / 2, p.H / 2);
+  return b.done();
+}
+
+// Anneau (contour extérieur + trou, même nombre de points) monté entre z0 et z1
+function ringSolid(b, outer, inner, z0, z1) {
+  const n = outer.length;
+  extrude(b, outer, z0, z1, false);
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    const [ox, oy] = outer[i], [px, py] = outer[j], [ix, iy] = inner[i], [jx, jy] = inner[j];
+    b.add([[ox, oy, z1], [px, py, z1], [jx, jy, z1], [ix, iy, z1]]);
+    b.add([[ix, iy, z0], [jx, jy, z0], [px, py, z0], [ox, oy, z0]]);
+    b.add([[jx, jy, z0], [ix, iy, z0], [ix, iy, z1], [jx, jy, z1]]);
+  }
+}
+
+// --- Trous normalisés pour vis métriques -----------------------------
+// Valeurs courantes (mm) pour l'impression 3D, d'après les normes ISO :
+//  pass  : Ø de passage (ISO 273, série moyenne)
+//  pilot : Ø pour visser directement dans le plastique (« taraudé »)
+//  csk   : Ø de la tête fraisée (90°)
+//  cb, cbH : Ø et profondeur du lamage (tête cylindrique ISO 4762 + marge)
+//  nut, nutH : écrou hexagonal ISO 4032 : cote sur plats + marge, épaisseur + marge
+//  ins, insH : insert laiton à chaud : Ø du trou et longueur
+export const SCREWS = {
+  'M2': { pass: 2.4, pilot: 1.7, csk: 4.2, cb: 4.4, cbH: 2.2, nut: 4.3, nutH: 1.8, ins: 3.2, insH: 3.5 },
+  'M2.5': { pass: 2.9, pilot: 2.1, csk: 5.2, cb: 5.5, cbH: 2.7, nut: 5.3, nutH: 2.2, ins: 3.6, insH: 4 },
+  'M3': { pass: 3.4, pilot: 2.5, csk: 6.3, cb: 6.5, cbH: 3.3, nut: 5.8, nutH: 2.6, ins: 4.2, insH: 5 },
+  'M4': { pass: 4.5, pilot: 3.3, csk: 8.4, cb: 8, cbH: 4.4, nut: 7.3, nutH: 3.4, ins: 5.6, insH: 6 },
+  'M5': { pass: 5.5, pilot: 4.2, csk: 10.4, cb: 10, cbH: 5.4, nut: 8.3, nutH: 4.2, ins: 6.4, insH: 7 },
+  'M6': { pass: 6.6, pilot: 5, csk: 12.6, cb: 11, cbH: 6.4, nut: 10.3, nutH: 5.2, ins: 8, insH: 8 },
+  'M8': { pass: 9, pilot: 6.8, csk: 16.6, cb: 15, cbH: 8.6, nut: 13.3, nutH: 6.8, ins: 10, insH: 10 },
+};
+
+// Les « étages » du trou, de bas en haut : [forme, rayon (ou cote sur plats / 2), z].
+// La tête (fraisure, lamage, écrou) est en HAUT : tourner de 180° autour
+// de X pour la mettre dessous.
+export function screwProfile(p, f, j = 0) {
+  const T = SCREWS[f.size] || SCREWS.M3;
+  const H = p.H, z0 = -H / 2, z1 = H / 2;
+  const auto = !(p.Hh > 0);
+  const pocket = (h) => Math.min(Math.max(0.2, h), H * 0.95);
+  const r = (d) => (d + j) / 2;
+  switch (f.kind) {
+    case 'taraude': return [['c', r(T.pilot), z0], ['c', r(T.pilot), z1]];
+    case 'insert': return [['c', r(T.ins), z0], ['c', r(T.ins), z1]];
+    case 'fraise': {
+      const h = Math.min((T.csk - T.pass) / 2, H * 0.95); // cône à 90° : profondeur = (Ø tête − Ø passage) / 2
+      return [['c', r(T.pass), z0], ['c', r(T.pass), z1 - h], ['c', r(T.pass) + h, z1]];
+    }
+    case 'lame': {
+      const h = pocket(auto ? T.cbH : p.Hh);
+      return [['c', r(T.pass), z0], ['c', r(T.pass), z1 - h], ['c', r(T.cb), z1 - h], ['c', r(T.cb), z1]];
+    }
+    case 'ecrou': {
+      const h = pocket(auto ? T.nutH : p.Hh);
+      return [['c', r(T.pass), z0], ['c', r(T.pass), z1 - h], ['h', r(T.nut), z1 - h], ['h', r(T.nut), z1]];
+    }
+    default: return [['c', r(T.pass), z0], ['c', r(T.pass), z1]];
+  }
+}
+
+// Plus grand diamètre du trou (pour la taille de la forme)
+export function screwMaxD(f, j = 0) {
+  const prof = screwProfile({ H: 10, Hh: 0 }, f, j);
+  return Math.max(...prof.map(([k, rr]) => (k === 'h' ? 2 * rr / Math.cos(Math.PI / 6) : 2 * rr)));
+}
+
+function makeScrew(p, f, j) {
+  const prof = screwProfile(p, f, j);
+  const maxR = Math.max(...prof.map(([k, rr]) => (k === 'h' ? rr / Math.cos(Math.PI / 6) : rr)));
+  // Même nombre de points à chaque étage (multiple de 12 : l'hexagone tombe juste)
+  const n = Math.ceil(segments(2 * maxR) / 12) * 12;
+  const loop = ([k, rr, z]) => Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2;
+    // Hexagone : pointes à 0°, 60°… ; distance au bord selon l'angle
+    const d = k === 'h' ? rr / Math.cos(((((a * 180) / Math.PI) % 60) - 30) * (Math.PI / 180)) : rr;
+    return [d * Math.cos(a), d * Math.sin(a), z];
+  });
+  const loops = prof.map(loop);
+  const b = new Builder();
+  b.add(loops[0].slice().reverse());
+  b.add(loops[loops.length - 1]);
+  for (let s = 0; s < loops.length - 1; s++) {
+    const A = loops[s], B = loops[s + 1];
+    for (let i = 0; i < n; i++) { const i2 = (i + 1) % n; b.add([A[i], A[i2], B[i2], B[i]]); }
+  }
+  return b.done();
+}
+
+// --- Symétrie (miroir) ------------------------------------------------
+// Retourne la forme par rapport au plan « axe = at » (axe 0 = X, 1 = Y, 2 = Z).
+// Chaque face doit aussi être parcourue à l'envers, sinon elle regarderait
+// vers l'intérieur.
+export function mirrorPoly(poly, axis, at) {
+  const src = poly.pos, sizes = poly.sizes;
+  const pos = new Float64Array(src.length);
+  let o = 0;
+  for (const s of sizes) {
+    for (let k = 0; k < s; k++) {
+      const from = (o + (s - 1 - k)) * 3, to = (o + k) * 3;
+      pos[to] = src[from]; pos[to + 1] = src[from + 1]; pos[to + 2] = src[from + 2];
+      pos[to + axis] = 2 * at - pos[to + axis];
+    }
+    o += s;
+  }
+  const min = poly.min.slice(), max = poly.max.slice();
+  min[axis] = 2 * at - poly.max[axis];
+  max[axis] = 2 * at - poly.min[axis];
+  return { pos, sizes: sizes.slice(), min, max };
+}
+
 // --- Plaques (pleines ou en cadre, lisses ou festonnées) ---------------
 // Contour de base, finement découpé (sens anti-horaire)
 function baseOutline(shape, L, l, r) {
@@ -361,6 +519,7 @@ export function effectiveParams(obj, jeu) {
   const p = { ...obj.p };
   if (obj.mode !== 'sub') return p;
   const j = obj.useJeu === false ? 0 : jeu;
+  if (obj.type === 'screw') { p.j = j + SUB_EPS; p.H += SUB_EPS; return p; } // le jeu s'ajoute à chaque Ø du trou
   const grow = (k, v) => { if (k in p && p[k] > 0) p[k] += v; };
   for (const k of ['L', 'l', 'D', 'D1', 'D2']) grow(k, j + SUB_EPS);
   if ('Di' in p && p.Di > 0) p.Di = Math.max(0, p.Di - j - SUB_EPS);
@@ -383,6 +542,8 @@ export function buildShape(obj, jeu, meshes) {
     case 'sphere': poly = makeSphere(p); break;
     case 'text': poly = makeText(p, f); break;
     case 'plate': poly = makePlate(p, f); break;
+    case 'prism': poly = makePrism(p, f); break;
+    case 'screw': poly = makeScrew(p, f, p.j || 0); break;
     case 'mesh': {
       const base = meshes.get(obj.meshId);
       if (!base) throw new Error('Fichier de la forme introuvable.');
@@ -440,6 +601,8 @@ export function nominalSize(obj) {
     case 'text': { const f = { ...defaultFields('text'), ...(obj.f || {}) }; const t = textShapes(f.txt, f.font, p.S, f.bold); return [t.width, t.height, p.H]; }
     case 'cyl': case 'sphere': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
+    case 'prism': { const f = { ...defaultFields('prism'), ...(obj.f || {}) }; const d = 2 * prismRadius(p.S, +f.n, f.meas); return [d, d, p.H]; }
+    case 'screw': { const d = screwMaxD({ ...defaultFields('screw'), ...(obj.f || {}) }); return [d, d, p.H]; }
     default: return [0, 0, 0];
   }
 }
