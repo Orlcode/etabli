@@ -30,7 +30,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.11.0';
+export const VERSION = '0.11.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -1676,7 +1676,8 @@ function renderModel() {
   };
   const sec = el('div', { class: 'section' });
   for (const prm of T.params) {
-    const v = t.v[prm.k];
+    if (prm.when && !prm.when(t.v)) continue; // réglage propre à une option
+    const v = t.v[prm.k] ?? prm.def; // (projets enregistrés avant l'ajout du réglage)
     if (prm.kind === 'color') sec.append(colorRow(prm.label, v, set(prm.k)));
     else if (prm.kind) sec.append(fieldRow(prm.label, prm.kind, v, prm.options, set(prm.k)));
     else {

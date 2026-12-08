@@ -20,7 +20,7 @@ async def main():
         await pg.screenshot(path=f"{O}/2_plaque.png")
         # changer le texte et la forme
         ta=pg.locator('#model-form textarea'); await ta.fill('Papy Jean'); await ta.evaluate("e=>e.blur()"); await wait()
-        await pg.locator('#model-form select').nth(1).select_option('rect'); await wait()
+        await pg.locator('#model-form select:has(option[value="rect"])').first.select_option('rect'); await wait()
         R['plaque_modif']=await st()
         inp=pg.locator('#model-form .row-line', has_text='Trous de fixation').locator('input'); await inp.fill('4'); await inp.press('Enter'); await wait()
         R['plaque_trous']=await st()
