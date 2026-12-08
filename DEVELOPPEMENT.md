@@ -111,6 +111,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.5 | Corbeille rapide sur la forme touchée, réseaux 3D (grille X/Y/Z, arc), symétrie (miroir), trous de vis M2–M8, prisme, mode « ∩ Commun » |
 | 0.5.1 | Texte par défaut de la plaque : « Prénom » (pas de donnée personnelle dans le dépôt) ; tests ajoutés au dépôt ; ce journal |
 | 0.6 | **Filetages** : forme « Filetage » (vis) et « Taraudage » (écrou), pas, longueur, nombre de tours, 1 à 4 filets, sens droite/gauche, profil métrique 60° ou trapèze 30°, chanfrein d'entrée, boutons M3 à M30 |
+| 0.6.1 | Correctif : les boutons de tailles M3–M30 étaient des carrés blancs illisibles (bouton sans style de base) |
 
 ## Idées en attente (proposées, pas encore faites)
 

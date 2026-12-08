@@ -256,5 +256,5 @@ input.formula { color: #ffd54a; font-size: 13px; }
 
 /* Filetage : tailles courantes en un toucher */
 .thread-sizes { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
-.thread-sizes button { min-height: 38px; padding: 0 10px; font-size: 14px; }
+.thread-sizes button { min-height: 38px; min-width: 52px; padding: 0 10px; font-size: 14px; font-weight: 600; border-radius: var(--radius); border: 1px solid var(--line); background: var(--bg); color: var(--text); }
 .thread-sizes button.on { border-color: var(--accent); color: var(--accent); }

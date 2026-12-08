@@ -26,7 +26,7 @@ import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.6.0';
+export const VERSION = '0.6.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
