@@ -116,3 +116,79 @@ table.dims { width: 100%; border-collapse: collapse; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); max-width: 90vw;
   background: #2b2f35; border: 1px solid var(--line); padding: 12px 16px; border-radius: var(--radius); z-index: 11; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
 .toast.error { border-color: var(--danger); }
+
+/* =====================================================================
+   V0.2 — Mallette, liste des formes, tableau des cotes
+   ===================================================================== */
+.lib-actions { display: grid; gap: 10px; }
+.big-btn { border: none; width: 100%; text-align: left; }
+.big-btn.alt { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+.big-btn.alt .plus { background: var(--bg); color: var(--accent); font-size: 24px; }
+.big-btn.alt:active { background: var(--line); }
+.icon-btn.small { width: 42px; font-size: 24px; color: var(--muted); }
+.icon-btn:disabled { opacity: .3; }
+
+.overlay-calc { position: absolute; right: 66px; top: 18px; padding: 4px 10px; border-radius: 8px; background: rgba(0,0,0,.55); font-size: 13px; color: var(--accent); pointer-events: none; }
+
+h3 { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 600; }
+h3 small { font-weight: 400; }
+
+/* La mallette : une grille de gros boutons */
+.toolbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.toolbox button, .toolbox label { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  min-height: 64px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--panel); font-size: 14px; cursor: pointer; }
+.toolbox span { font-size: 22px; color: var(--accent); line-height: 1.1; }
+.toolbox .sub span { color: var(--danger); }
+.toolbox button:active, .toolbox label:active { background: var(--line); }
+
+/* Liste des formes */
+.obj-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
+.obj { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); cursor: pointer; }
+.obj.sel { border-color: var(--accent); }
+.obj .ic { width: 30px; text-align: center; font-size: 20px; color: var(--accent); }
+.obj.sub .ic { color: var(--danger); }
+.obj .txt { flex: 1; min-width: 0; }
+.obj .txt b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.obj .txt span { font-size: 12px; color: var(--muted); }
+.obj .badge { font-size: 11px; padding: 2px 6px; border-radius: 6px; background: var(--bg); color: var(--muted); }
+.obj.sub .badge { color: var(--danger); }
+.obj .mv { width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
+
+.jeu-box { margin-top: 16px; padding: 10px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); }
+
+/* Une ligne du tableau : libellé, [−] valeur [+], unité */
+.row-line { display: grid; grid-template-columns: 1fr auto 30px; align-items: center; gap: 8px; padding: 4px 0; }
+.row-line > span:first-child { font-size: 14px; }
+.unit { color: var(--muted); font-size: 13px; }
+.num { display: flex; align-items: center; }
+.num input { width: 84px; text-align: center; border-radius: 0; min-height: 42px; padding: 6px; }
+.num button { width: 42px; height: 42px; border: 1px solid var(--line); background: var(--bg); font-size: 20px; }
+.num button:first-child { border-radius: 8px 0 0 8px; border-right: none; }
+.num button:last-child { border-radius: 0 8px 8px 0; border-left: none; }
+.num button:active { background: var(--line); }
+
+.section { margin-top: 14px; padding: 8px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); }
+.section h4 { margin: 4px 0 6px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.form-head { display: flex; gap: 8px; align-items: center; }
+.form-head input { flex: 1; min-width: 0; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; margin-top: 10px; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.seg button { min-height: 44px; border: none; background: var(--bg); font-weight: 600; color: var(--muted); }
+.seg button.on.add { background: var(--accent); color: #1a1205; }
+.seg button.on.sub { background: var(--danger); color: #fff; }
+.check { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 14px; }
+.check input { width: 22px; height: 22px; min-height: 0; accent-color: var(--accent); }
+.btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.btn-row button { min-height: 44px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+.btn-row button.danger { color: var(--danger); }
+.toggle.mini { min-height: 38px; margin-top: 6px; font-size: 14px; }
+
+/* --- Outil Mesurer --- */
+.view-btn.second { top: 66px; font-size: 20px; }
+.view-btn.active { background: var(--accent); }
+.measure-card { position: absolute; left: 8px; right: 8px; bottom: 8px; padding: 10px 12px; border-radius: var(--radius);
+  background: rgba(20,22,25,.92); border: 1px solid var(--line); font-size: 14px; }
+.measure-card b { color: #ffd54a; }
+.measure-card .m-sub { color: var(--muted); font-size: 13px; }
+.measure-actions { display: flex; gap: 8px; margin-top: 8px; }
+.primary.small { min-height: 42px; padding: 0 14px; flex: 1; }
+.ghost-small { min-height: 42px; padding: 0 14px; border-radius: var(--radius); border: 1px solid var(--line); background: transparent; }
