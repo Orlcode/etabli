@@ -125,6 +125,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.7.1 | **Groupes** : donner le même nom de groupe à plusieurs formes (champ `group`) pour les déplacer, tourner de ±90° (autour de Z, centre du groupe), dupliquer ou supprimer ensemble |
 | 0.7.2 | **Fusionner** : bouton qui remplace plusieurs formes « ajoute » cochées par un seul bloc (forme Fichier, même matière). Le mode « Commun » n'est plus proposé (les anciens projets qui l'utilisent s'ouvrent toujours, `mode: 'int'` reste calculé) |
 | 0.8.0 | **Variantes** de cotes nommées (jeux de valeurs « petit / grand ») ; **Découpe en deux** avec plots d'assemblage (`cut.js`, onglet Exporter) ; **Esquisse 2D** extrudée ou tournée (type `sketch`) ; **chanfreins / congés sur arêtes choisies** (pavé, `o.edges`) ; **bibliothèque de pièces** (charnière, clip à câble, boîtier à vis, support téléphone) ; **jeu par défaut** réglable + boutons de jeu usuels ; **coque creuse** (`o.shell`) |
+| 0.8.1 | **Aide intégrée** : petit « ? » à côté de chaque forme de la mallette et de chaque réglage / bloc de l'onglet Cotes (`help.js` : titre, explication simple, exemple). Les textes se modifient dans `help.js` (clés `forme:xxx`, `type.cle`, `section:xxx`). Un nouveau réglage ou une nouvelle forme = ajouter son texte (le test `test_v81_aide.py` vérifie que chaque cote a son « ? »). |
 
 ## Idées en attente (proposées, pas encore faites)
 

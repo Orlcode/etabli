@@ -289,3 +289,21 @@ button.danger { color: var(--danger); }
 .cut-box { margin-top: 18px; padding-top: 6px; border-top: 1px solid var(--line); }
 
 .sketch-canvas { width: 100%; display: block; border: 1px solid var(--line); border-radius: var(--radius); touch-action: none; background: #16181b; margin: 8px 0; }
+
+/* ---- Aide (« ? ») ---- */
+.help-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-width: 22px; margin-left: 6px; padding: 0;
+  border-radius: 50%; border: 1px solid var(--accent); background: transparent; color: var(--accent); font-size: 13px; font-weight: 700; line-height: 1; vertical-align: middle; }
+.help-btn.on { background: var(--accent); color: #fff; }
+.tool { position: relative; display: flex; }
+.tool > button, .tool > label { flex: 1; }
+.tool > .help-btn { position: absolute; top: 4px; right: 4px; margin: 0; }
+.help-line { display: flex; align-items: center; justify-content: flex-end; font-size: 13px; color: var(--muted, #888); margin: 2px 0 6px; }
+#help-pop { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 50; max-height: 45vh; overflow: auto; padding: 12px 40px 12px 14px;
+  background: var(--panel, #222); color: var(--text, #eee); border: 1px solid var(--accent); border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.5); font-size: 15px; line-height: 1.4; }
+#help-pop[hidden] { display: none; }
+#help-pop p { margin: 4px 0 0; }
+#help-pop .ex { color: var(--accent); font-style: italic; }
+#help-pop .help-close { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; border-radius: 50%; border: 0; background: transparent; color: inherit; font-size: 18px; }
+.toolbox .tool > .help-btn { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; min-width: 24px; min-height: 0; margin: 0; padding: 0;
+  flex-direction: row; gap: 0; border: 1px solid var(--accent); background: var(--panel); color: var(--accent); font-size: 14px; border-radius: 50%; }
+.toolbox .tool > .help-btn.on { background: var(--accent); color: #fff; }

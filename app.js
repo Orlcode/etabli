@@ -23,12 +23,13 @@ import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
 import { convexHull } from './hull.js';
 import { cutPiece } from './cut.js';
+import { helpFor, SECTION_HELP, LABEL_HELP, HELP } from './help.js';
 import { fromPoly, toPoly, intersect } from './csg.js';
 import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -1309,6 +1310,12 @@ function checkDim(o, k, v) {
 }
 
 function renderDims() {
+  renderDimsBody();
+  const o = selected();
+  if (o && !o.tpl) addHelp($('#dims-form'), o.type);
+}
+
+function renderDimsBody() {
   const form = $('#dims-form');
   const o = selected();
   $('#dims-empty').hidden = !!o;
@@ -1355,14 +1362,16 @@ function renderDims() {
     for (const [k, label, kind, , options] of def.fields) {
       if (kind === 'sketch') continue; // le dessin a son propre éditeur
       const cur = { ...defaultFields(o.type), ...(o.f || {}) }; // les anciennes formes n'ont pas tous les réglages
-      sec.append(fieldRow(label, kind, cur[k], options, (v) => change((p) => {
+      const frow = fieldRow(label, kind, cur[k], options, (v) => change((p) => {
         const t = find(p, o.id);
         t.f = { ...defaultFields(t.type), ...(t.f || {}), [k]: v };
         if (t.type === 'sketch' && k === 'op' && v === 'revolve') { // le profil doit être à droite de l'axe
           const mx = Math.min(...t.f.pts.map((q) => q[0]));
           if (mx < 0) t.f.pts = t.f.pts.map(([x, y]) => [round2(x - mx), y]);
         }
-      })));
+      }));
+      frow.dataset.hk = k;
+      sec.append(frow);
     }
     form.append(sec);
   }
@@ -1471,13 +1480,78 @@ function renderDims() {
 
 const find = (p, id) => p.objects.find((o) => o.id === id);
 
+// ---------------------------------------------------------------------
+//  Aide : petit « ? » à côté des formes et des réglages
+// ---------------------------------------------------------------------
+const TITLE_HELP = { ...SECTION_HELP, 'Répétition': 'section:repetition', 'Symétrie (miroir)': 'section:symetrie', 'Variantes': 'section:variantes', 'Cotes nommées': 'section:cotes' };
+let helpOpen = null; // le « ? » dont le texte est affiché
+
+function hideHelp() {
+  $('#help-pop').hidden = true;
+  helpOpen?.classList.remove('on');
+  helpOpen = null;
+}
+
+function showHelp(btn, entry) {
+  const pop = $('#help-pop');
+  if (helpOpen === btn) return hideHelp();
+  helpOpen?.classList.remove('on');
+  helpOpen = btn;
+  btn.classList.add('on');
+  const [title, text, example] = entry;
+  pop.replaceChildren(
+    el('button', { class: 'help-close', textContent: '✕', 'aria-label': "Fermer l'aide", onclick: hideHelp }),
+    el('strong', { textContent: title }), el('p', { textContent: text }), el('p', { class: 'ex', textContent: example }));
+  pop.hidden = false;
+}
+
+function helpBtn(entry) {
+  const b = el('button', { class: 'help-btn', textContent: '?', type: 'button', 'aria-label': `Aide : ${entry[0]}`, title: 'Aide' });
+  b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); showHelp(b, entry); });
+  return b;
+}
+
+// Ajoute un « ? » aux lignes marquées (data-hk), aux titres de blocs et à quelques cases
+function addHelp(root, type) {
+  helpOpen = null; $('#help-pop').hidden = true;
+  for (const row of root.querySelectorAll('[data-hk]')) {
+    const e = helpFor(row.dataset.hk, type);
+    if (e) row.querySelector('span').append(helpBtn(e));
+  }
+  for (const h of root.querySelectorAll('h4')) {
+    const key = TITLE_HELP[h.firstChild?.textContent];
+    if (key && HELP[key]) h.append(helpBtn(HELP[key]));
+  }
+  for (const sp of root.querySelectorAll('label.check > span, label.field > span, .color-row > span')) {
+    const t = sp.firstChild?.textContent || '';
+    const key = LABEL_HELP[t] || (t.startsWith('Couleur') ? 'section:couleur' : t.startsWith('Ajouter le jeu') ? 'section:jeu' : null);
+    if (key && HELP[key]) sp.append(helpBtn(HELP[key]));
+  }
+  const seg = root.querySelector('.seg');
+  if (seg) seg.after(el('div', { class: 'help-line' }, el('span', { textContent: 'Ajouter ou creuser ?' }), helpBtn(HELP['section:mode'])));
+}
+
+// « ? » dans la mallette : on enveloppe chaque bouton de forme
+function initToolboxHelp() {
+  for (const b of document.querySelectorAll('.toolbox [data-add]')) {
+    const e = HELP[`forme:${b.dataset.add}`];
+    if (!e) continue;
+    const w = el('div', { class: 'tool' });
+    b.replaceWith(w);
+    w.append(b, helpBtn(e));
+  }
+  const fl = document.querySelector('.toolbox label[for="file-add"]');
+  if (fl) { const w = el('div', { class: 'tool' }); fl.replaceWith(w); w.append(fl, helpBtn(HELP['forme:mesh'])); }
+  document.addEventListener('click', (ev) => { if (!ev.target.closest('.help-btn, #help-pop')) hideHelp(); });
+}
+
 // Ligne de cote d'une forme, qui accepte un nombre OU une formule « =… »
 // path : 'p.L', 'pos.0', 'rot.2'…
 function objRow(o, path, label, unit, step, onSet) {
   const [grp, key] = path.split('.');
   const value = grp === 'p' ? o.p[key] : o[grp][+key];
   const clearFormula = (t) => { if (t.ex) { delete t.ex[path]; if (!Object.keys(t.ex).length) delete t.ex; } };
-  return numRow(label, value, unit, step,
+  const row = numRow(label, value, unit, step,
     (v) => { onSet(v, clearFormula); },
     o.ex?.[path] || null,
     (f) => {
@@ -1486,6 +1560,8 @@ function objRow(o, path, label, unit, step, onSet) {
       if (bad) { toast(`Formule : ${bad}.`, true); return renderDims(); }
       change((p) => { const t = find(p, o.id); t.ex = { ...(t.ex || {}), [path]: f }; });
     });
+  if (grp === 'p') row.dataset.hk = key;
+  return row;
 }
 
 // Ligne de réglage non numérique : texte, police, case à cocher, liste
@@ -2143,6 +2219,7 @@ function bindUI() {
 
   for (const t of $$('.tab')) t.addEventListener('click', () => selectTab(t.dataset.tab));
   for (const b of $$('[data-add]')) b.addEventListener('click', () => addShape(b.dataset.add));
+  initToolboxHelp();
 
   // Jeu de la pièce
   const setJeu = (v) => {
