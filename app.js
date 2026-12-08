@@ -26,7 +26,7 @@ import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.6.1';
+export const VERSION = '0.7.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -597,6 +597,58 @@ function threadHint(o) {
 }
 
 // =====================================================================
+//  ALIGNEMENT (v0.7) : caler une forme par rapport à une autre
+// =====================================================================
+// Boîte (min / max) d'une forme avec sa rotation, sans le jeu ni la répétition
+function boxOf(o) {
+  const p = buildShape({ ...o, mode: 'add' }, 0, state.meshes);
+  return { min: p.min, max: p.max };
+}
+
+// Les 5 façons d'aligner sur un axe. « mine » = ma boîte, « ref » = la référence.
+//  start  : mon début = son début       center : centre sur centre      end : ma fin = sa fin
+//  before : je me mets avant (ma fin touche son début)    after : après (mon début touche sa fin)
+const ALIGN_AXES = [['X', 0, 'gauche', 'droite'], ['Y', 1, 'arrière', 'avant'], ['Z', 2, 'bas', 'haut']];
+function alignDelta(mine, ref, a, how) {
+  switch (how) {
+    case 'start': return ref.min[a] - mine.min[a];
+    case 'end': return ref.max[a] - mine.max[a];
+    case 'center': return (ref.min[a] + ref.max[a]) / 2 - (mine.min[a] + mine.max[a]) / 2;
+    case 'before': return ref.min[a] - mine.max[a];
+    default: return ref.max[a] - mine.min[a]; // after
+  }
+}
+
+function alignSection(o) {
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Aligner sur une autre forme' }));
+  const others = state.project.objects.filter((x) => x.id !== o.id && !x.tpl);
+  const refs = [['piece', 'Toute la pièce'], ...others.map((x) => [x.id, x.name])];
+  if (!others.length && !state.resultBox) return el('div');
+  if (!state.alignRef || !refs.some(([id]) => id === state.alignRef)) state.alignRef = refs[others.length ? 1 : 0][0];
+  sec.append(fieldRow('Aligner par rapport à', 'select', state.alignRef, refs, (v) => { state.alignRef = v; renderDims(); }));
+  const apply = (a, how) => {
+    let ref;
+    if (state.alignRef === 'piece') { const b = state.resultBox; if (!b) return toast('La pièce est vide.', true); ref = { min: b.min, max: b.max }; }
+    else { const r = find(state.project, state.alignRef); if (!r) return; try { ref = boxOf(r); } catch (e) { return toast(e.message, true); } }
+    let mine;
+    try { mine = boxOf(o); } catch (e) { return toast(e.message, true); }
+    const d = alignDelta(mine, ref, a, how);
+    change((p) => { const t = find(p, o.id); t.pos[a] = round2(t.pos[a] + d); if (t.ex) { delete t.ex[`pos.${a}`]; if (!Object.keys(t.ex).length) delete t.ex; } });
+  };
+  for (const [ax, a, lo, hi] of ALIGN_AXES) {
+    sec.append(el('div', { class: 'align-row' }, el('b', { textContent: ax }),
+      el('button', { textContent: `Début (${lo})`, onclick: () => apply(a, 'start') }),
+      el('button', { textContent: 'Centre', onclick: () => apply(a, 'center') }),
+      el('button', { textContent: `Fin (${hi})`, onclick: () => apply(a, 'end') })));
+    sec.append(el('div', { class: 'align-row' }, el('b', { textContent: '' }),
+      el('button', { textContent: `Juste ${a === 2 ? 'sous' : `côté ${lo}`}`, onclick: () => apply(a, 'before') }),
+      el('button', { textContent: `Juste ${a === 2 ? 'dessus' : `côté ${hi}`}`, onclick: () => apply(a, 'after') })));
+  }
+  sec.append(el('p', { class: 'hint small', textContent: 'Début / Centre / Fin : cale la forme sur la même ligne que l\'autre. « Juste … » : la pose contre l\'autre forme, sans jour ni chevauchement (ex. Z « juste dessus » = posée sur l\'autre). Seul l\'axe choisi bouge ; ↶ pour annuler.' }));
+  return sec;
+}
+
+// =====================================================================
 //  CALCUL DE LA PIÈCE (en arrière-plan)
 // =====================================================================
 let worker = null;
@@ -903,6 +955,7 @@ function renderDims() {
     el('button', { textContent: 'Poser sur le plateau', onclick: () => change((p) => { find(p, o.id).pos[2] = round2(hh); }) }),
     el('button', { textContent: 'Centrer en X / Y', onclick: () => change((p) => { const t = find(p, o.id); t.pos[0] = 0; t.pos[1] = 0; }) })));
   form.append(pos);
+  form.append(alignSection(o));
 
   // Rotation
   const rot = el('div', { class: 'section' }, el('h4', { textContent: 'Rotation' }));
