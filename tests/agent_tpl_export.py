@@ -42,7 +42,7 @@ async def main():
         # --- Plaque : texte vide refusé (le champ revient), relief 0 refusé
         await pg.evaluate(f"{E}.newFromTemplate('plaque')"); await wait()
         ta = pg.locator('#model-form textarea'); await ta.fill('   '); await ta.evaluate("e=>e.dispatchEvent(new Event('change'))"); await wait()
-        ok['plaque_txt_vide'] = (await st())['tv']['txt'] == 'Hélène'
+        ok['plaque_txt_vide'] = (await st())['tv']['txt'] == 'Prénom'
         await setmodel('Relief des lettres', 0); ok['plaque_relief0_refuse'] = (await st())['tv']['relief'] == 0.75
         # --- Export : 3 couleurs + trous de fixation (forme creuse sur toutes les couleurs)
         await setmodel('Trous de fixation', 4); s = await st(); R['plaque'] = s

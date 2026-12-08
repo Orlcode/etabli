@@ -17,8 +17,8 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { rotBetween, turnRot, turnedBox, triNormal, regionNormal, frameForNormal, mul3, axisAngle, apply3, unit } from './orient.js';
-import { SHAPES, SCREWS, THREAD_SIZES, EDGE_LIST, shellOK, checkSketch, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
+import { rotBetween, turnRot, turnedBox, triNormal, regionNormal, frameForNormal, mul3, axisAngle, apply3, unit, dot, transpose3 } from './orient.js';
+import { SHAPES, SCREWS, THREAD_SIZES, EDGE_LIST, shellOK, checkSketch, buildShape, rotMatrix, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
@@ -30,7 +30,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.10.0';
+export const VERSION = '0.11.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -315,6 +315,8 @@ function makeObject(kind, project) {
 function openEditor(project, selectId) {
   state.measuring = false;
   state.flatting = false;
+  state.sticking = null;
+  state.placing = null;
   state.flatPick = null;
   $('#flat-btn').classList.remove('active');
   $('#flat-card').hidden = true;
@@ -348,7 +350,10 @@ function change(fn, { rebuildForm = true } = {}) {
   const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants });
   // On note où est le dessous de chaque forme qui ajoute…
   const bottoms = new Map();
-  for (const o of p.objects) if (o.mode === 'add') { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
+  for (const o of p.objects) if (o.mode === 'add' && !o.up) { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
+  // …et pour une forme collée sur une face (o.up), où est le côté posé sur la face
+  const contacts = new Map();
+  for (const o of p.objects) if (o.up) { try { contacts.set(o.id, [JSON.stringify([o.pos, o.rot, o.up]), contactOf(o)]); } catch { /* ignorée */ } }
   fn(p);
   normalizeObjects(p); // complète les réglages manquants des formes ajoutées (évite les « NaN »)
   const errs = applyFormulas(p, checkDim); // les cotes en formule suivent les cotes nommées
@@ -361,6 +366,15 @@ function change(fn, { rebuildForm = true } = {}) {
     try {
       const nb = shapeOf(o).poly.min[2];
       if (Math.abs(nb - b[1]) > 1e-6) { o.pos[2] = round2(o.pos[2] + b[1] - nb); }
+    } catch { /* ignorée */ }
+  }
+  // Forme collée dont la taille a changé : le côté collé reste sur la face
+  for (const o of p.objects) {
+    const c = contacts.get(o.id);
+    if (!c || !o.up || JSON.stringify([o.pos, o.rot, o.up]) !== c[0]) continue;
+    try {
+      const d = c[1] - contactOf(o);
+      if (Math.abs(d) > 1e-6) o.pos = o.pos.map((v, k) => round2(v + o.up[k] * d));
     } catch { /* ignorée */ }
   }
   const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template, vars: p.vars, variants: p.variants });
@@ -536,7 +550,7 @@ function placeQuickDel() {
   if (!btn || !viewer) return;
   const o = selected();
   const b = state.selBox;
-  if (!o || !b || o.tpl || state.measuring || state.placing || state.flatting) { btn.hidden = true; return; }
+  if (!o || !b || o.tpl || state.measuring || state.placing || state.flatting || state.sticking) { btn.hidden = true; return; }
   let x = -Infinity, y = Infinity, seen = 0;
   for (let i = 0; i < 8; i++) {
     const s = viewer.toScreen([i & 1 ? b.max[0] : b.min[0], i & 2 ? b.max[1] : b.min[1], i & 4 ? b.max[2] : b.min[2]]);
@@ -1455,7 +1469,7 @@ function renderDimsBody() {
   // Rotation
   const rot = el('div', { class: 'section' }, el('h4', { textContent: 'Rotation' }));
   ['Autour de X', 'Autour de Y', 'Autour de Z'].forEach((lab, i) =>
-    rot.append(objRow(o, `rot.${i}`, lab, '°', 90, (v, clear) => change((p) => { const t = find(p, o.id); t.rot[i] = normAngle(v); clear(t); }))));
+    rot.append(objRow(o, `rot.${i}`, lab, '°', 90, (v, clear) => change((p) => { const t = find(p, o.id); t.rot[i] = normAngle(v); delete t.up; clear(t); }))));
   form.append(rot);
 
   // Répétition
@@ -1501,6 +1515,9 @@ function renderDimsBody() {
   });
   symSec.append(el('p', { class: 'hint small', textContent: 'La copie retournée suit la forme d\'origine : déplace ou modifie l\'original, le miroir suit. Le plan 0 passe par le centre du plateau. Plusieurs plans cochés = 4 ou 8 copies.' }));
   form.append(symSec);
+
+  if (o.tool) form.append(toolSection(o));
+  form.append(stickSection(o));
 
   // Actions
   form.append(el('button', { class: 'ghost-btn', textContent: '📍 Placer en touchant la pièce', onclick: () => startPlacing(o.id) }));
@@ -1957,14 +1974,14 @@ const snap = (v) => Math.round(v / SNAP) * SNAP;
 
 function dragStart(x, y) {
   const o = selected();
-  if (!o || o.tpl || state.measuring || state.placing || state.flatting) return false;
+  if (!o || o.tpl || state.measuring || state.placing || state.flatting || state.sticking) return false;
   const { origin, dir } = viewer.pickRay(x, y);
   let t = Infinity;
   try { t = rayHit(origin, dir, allTris(o)); } catch { /* forme invalide */ } // toutes les copies (répétition)
   if (!Number.isFinite(t)) return false; // le doigt n'est pas sur la forme : la vue tourne
   const hit = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
   state.drag = {
-    id: o.id, z: hit[2], off: [o.pos[0] - hit[0], o.pos[1] - hit[1]], moved: false,
+    id: o.id, z: hit[2], stuck: !!o.up, off: [o.pos[0] - hit[0], o.pos[1] - hit[1]], moved: false,
     before: JSON.stringify({ objects: state.project.objects, jeu: state.project.jeu, template: state.project.template, vars: state.project.vars, variants: state.project.variants }),
   };
   return true;
@@ -1973,6 +1990,7 @@ function dragStart(x, y) {
 function dragMove(x, y) {
   const d = state.drag;
   if (!d) return;
+  if (d.stuck) return slideOnSurface(d, x, y);
   const { origin, dir } = viewer.pickRay(x, y);
   if (Math.abs(dir[2]) < 1e-4) return;
   // Le doigt glisse sur un plan horizontal, à la hauteur où on a attrapé la forme
@@ -2103,7 +2121,7 @@ function storeTurned(p, res, shift = [0, 0, 0]) {
     const t = find(p, r.id);
     if (!t) continue;
     t.rot = r.rot;
-    t.pos = r.pos.map((v, k) => round2(v + shift[k]));
+    t.pos = r.pos.map((v, k) => round2(v + shift[k]) || 0);
     dropFormulas(t, ['pos.0', 'pos.1', 'pos.2', 'rot.0', 'rot.1', 'rot.2']);
   }
 }
@@ -2213,6 +2231,292 @@ function layFlat(scope) {
   change((pr) => storeTurned(pr, res, [0, 0, -zmin]));
   setFlatting(false);
   toast(scope === 'one' && owner ? `« ${owner.group || owner.name} » posée à plat sur la face choisie. ↶ pour annuler.` : 'Pièce posée à plat sur la face choisie. ↶ pour annuler.', false, 5000);
+}
+
+
+// =====================================================================
+//  COLLER SUR UNE FACE (v0.10.1) : assemblage
+// ---------------------------------------------------------------------
+//  On touche la face d'une autre forme : la forme choisie (ou tout son
+//  groupe) tourne pour que son dessous se pose à plat sur cette face, et
+//  s'y colle. Une forme qui creuse (trou, gravure) s'y enfonce : son
+//  dessus affleure la face. La direction « vers l'extérieur » de la face
+//  est gardée dans o.up : on peut ensuite faire glisser la forme sur la
+//  surface au doigt, la faire tourner sur la face, ou la décoller.
+// =====================================================================
+const STICK_SINK = 0.05; // une forme qui ajoute entre un peu dans la face (elle fusionne franchement)
+const STICK_LIFT = 0.02; // une forme qui creuse dépasse un peu au-dessus (découpe nette)
+
+const stickMembers = (p, o) => (o.group ? groupMembers(p, o.group) : [o]);
+
+// Position, le long de o.up, du côté collé : le plus bas pour une forme qui
+// ajoute, le plus haut pour une forme qui creuse
+function contactOf(o) {
+  const a = shapeOf(o).poly.pos, u = o.up, sub = o.mode !== 'add';
+  let m = sub ? -Infinity : Infinity;
+  for (let i = 0; i < a.length; i += 3) {
+    const s = a[i] * u[0] + a[i + 1] * u[1] + a[i + 2] * u[2];
+    if (sub ? s > m : s < m) m = s;
+  }
+  return m;
+}
+
+function startSticking(id) {
+  if (state.measuring) setMeasuring(false);
+  if (state.flatting) setFlatting(false);
+  state.placing = null;
+  state.sticking = id;
+  placeQuickDel();
+  toast('Touche la face (d\'une autre forme) où coller la forme.', false, 5000);
+}
+
+// Face d'une autre forme sous le doigt : { point, n, target } (on ignore les formes « skip »)
+function surfaceAt(x, y, skip) {
+  const { origin, dir } = viewer.pickRay(x, y);
+  let best = Infinity, hit = null;
+  for (const o of state.project.objects) {
+    if (o.mode !== 'add' || skip.has(o.id)) continue;
+    let tris;
+    try { tris = allTris(o); } catch { continue; }
+    const r = rayPick(origin, dir, tris);
+    if (r.i >= 0 && r.t < best) { best = r.t; hit = { o, tris, i: r.i }; }
+  }
+  if (!hit) return null;
+  return { point: [0, 1, 2].map((k) => origin[k] + dir[k] * best), n: triNormal(hit.tris, hit.i), target: hit.o };
+}
+
+// Calcule la mise en place des formes objs collées au point P d'une face de normale n
+function stickPlan(objs, P, n) {
+  const u = unit(objs[0].up || [0, 0, 1]);
+  const built = objs.map((o) => ({ o, poly: buildShape(o, 0, state.meshes) }));
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const { poly } of built) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], poly.min[k]); max[k] = Math.max(max[k], poly.max[k]); }
+  const c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
+  const adds = built.filter((b) => b.o.mode === 'add');
+  const sub = !adds.length;
+  let d = sub ? -Infinity : Infinity;
+  for (const { poly } of adds.length ? adds : built) {
+    const a = poly.pos;
+    for (let i = 0; i < a.length; i += 3) {
+      const s = (a[i] - c[0]) * u[0] + (a[i + 1] - c[1]) * u[1] + (a[i + 2] - c[2]) * u[2];
+      if (sub ? s > d : s < d) d = s;
+    }
+  }
+  const A = c.map((v, k) => v + u[k] * d); // le point de la forme qui touche la face
+  const T = P.map((v, k) => v + n[k] * (sub ? STICK_LIFT : -STICK_SINK));
+  // Rotation : le repère de l'ancienne face devient celui de la nouvelle
+  // (la forme garde le même « sens » sur la face : un texte reste lisible)
+  const q = mul3(frameForNormal(n), transpose3(frameForNormal(u)));
+  const res = turnObjects(objs, q, A);
+  return { res, A, shift: T.map((v, k) => v - A[k]) };
+}
+
+function storeStuck(p, plan, n) {
+  storeTurned(p, plan.res, plan.shift);
+  const up = n.map((v) => Math.round(v * 1e4) / 1e4);
+  const vertical = up[2] > 0.9999;
+  for (const r of plan.res) { const t = find(p, r.id); if (!t) continue; if (vertical) delete t.up; else t.up = up; }
+}
+
+function stickAt(x, y) {
+  const id = state.sticking;
+  state.sticking = null;
+  placeQuickDel();
+  const o = find(state.project, id);
+  if (!o) return;
+  const objs = stickMembers(state.project, o);
+  const why = canTurn(objs);
+  if (why) return toast(why, true, 6000);
+  const s = surfaceAt(x, y, new Set(objs.map((m) => m.id)));
+  if (!s) return toast('Pas de face touchée : la forme reste où elle est. (Pour la coller, touche la face d\'une autre forme.)', false, 4500);
+  let plan;
+  try { plan = stickPlan(objs, s.point, s.n); } catch (e) { return toast(e.message, true); }
+  change((p) => storeStuck(p, plan, s.n));
+  toast(`« ${o.group || o.name} » collée sur « ${s.target.name} ». Glisse-la au doigt pour la déplacer sur la surface.`, false, 5000);
+}
+
+// Glisser au doigt une forme collée : elle suit la surface sous le doigt
+function slideOnSurface(d, x, y) {
+  const p = state.project, o = find(p, d.id);
+  if (!o) return;
+  const objs = stickMembers(p, o);
+  const s = surfaceAt(x, y, new Set(objs.map((m) => m.id)));
+  if (!s) return;
+  let plan;
+  try { plan = stickPlan(objs, s.point, s.n); } catch { return; }
+  storeStuck(p, plan, s.n);
+  d.moved = true;
+  $('#overlay-dims').textContent = `${o.name} → sur « ${s.target.name} »`;
+  updateGhost();
+  scheduleCompute();
+}
+
+// Tourner la forme collée sur sa face (autour de la direction de la face)
+function spinOnFace(o, deg) {
+  const p = state.project, objs = stickMembers(p, o);
+  const why = canTurn(objs);
+  if (why) return toast(why, true, 6000);
+  const u = o.up || [0, 0, 1];
+  let plan;
+  try { plan = stickPlan(objs, [0, 0, 0], u); } catch (e) { return toast(e.message, true); }
+  let res;
+  try { res = turnObjects(objs, axisAngle(u, deg), plan.A); } catch (e) { return toast(e.message, true); }
+  change((pr) => storeTurned(pr, res));
+}
+
+// Décoller : la forme se remet droite (son dessous vers le bas), au même endroit
+function unstick(o) {
+  const p = state.project, objs = stickMembers(p, o);
+  const u = o.up || [0, 0, 1];
+  let res;
+  try { res = turnObjects(objs, transpose3(frameForNormal(u))); } catch (e) { return toast(e.message, true); }
+  // Si elle passe sous le plateau en se redressant, on la remonte dessus
+  const zmin = Math.min(...res.filter((r) => r.mode === 'add').map((r) => r.min[2]));
+  change((pr) => { storeTurned(pr, res, [0, 0, zmin < 0 ? -zmin : 0]); for (const r of res) delete find(pr, r.id).up; });
+}
+
+function stickSection(o) {
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Coller sur une face' }));
+  sec.append(el('button', { class: 'ghost-btn', textContent: `🧲 Coller ${o.group ? `le groupe « ${o.group} »` : 'cette forme'} sur une face…`, onclick: () => startSticking(o.id) }));
+  if (o.up) {
+    sec.append(el('p', { class: 'hint small', textContent: 'Collée sur une face. Fais-la glisser au doigt : elle suit la surface. Tourne-la sur la face :' }));
+    sec.append(el('div', { class: 'align-row' }, el('b', { textContent: '' }),
+      el('button', { textContent: '⟲ 90°', onclick: () => spinOnFace(o, 90) }),
+      el('button', { textContent: '⟲ 15°', onclick: () => spinOnFace(o, 15) }),
+      el('button', { textContent: '⟳ 15°', onclick: () => spinOnFace(o, -15) }),
+      el('button', { textContent: '⟳ 90°', onclick: () => spinOnFace(o, -90) })));
+    sec.append(el('button', { class: 'ghost-btn', textContent: '↥ Décoller (remettre la forme droite)', onclick: () => unstick(o) }));
+  } else {
+    sec.append(el('p', { class: 'hint small', textContent: 'Touche ensuite la face d\'une autre forme (même un fichier importé) : la forme s\'y pose à plat, dans le bon sens, et s\'y colle. Un trou ou une gravure s\'enfonce dans la face.' }));
+  }
+  return sec;
+}
+
+
+// =====================================================================
+//  OUTILS TOUT FAITS (v0.11) : les modèles, à ajouter à n'importe quelle pièce
+// ---------------------------------------------------------------------
+//  Charnière, clip, plaque à texte, plots de vis… : les formes du modèle
+//  sont ajoutées au projet en cours (même une pièce importée), réunies
+//  dans un groupe pour bouger ensemble. Chaque forme garde o.tool =
+//  { id, kind, key, v } : on peut ensuite changer les réglages de
+//  l'outil, ses formes sont refaites au même endroit, même collées de
+//  biais sur une face.
+//  Une forme du modèle marquée « apart » (ex. les lettres à coller d'une
+//  plaque à incruster) reste à part, posée sur le plateau.
+// =====================================================================
+const toolShapes = (kind, v) => TEMPLATES[kind].build(v).map((o) => ({ rot: [0, 0, 0], useJeu: true, ...o }));
+
+function insertTool(kind) {
+  const T = TEMPLATES[kind], p = state.project;
+  const v = tplDefaults(kind);
+  let shapes;
+  try { shapes = toolShapes(kind, v); } catch (e) { return toast(e.message, true); }
+  const label = T.toolLabel || T.label;
+  const n = new Set(p.objects.filter((o) => o.tool?.kind === kind).map((o) => o.tool.id)).size + 1;
+  const name = `${label} ${n}`, id = uid();
+  // Posé sur le plateau, à droite de la pièce actuelle
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (const o of shapes) { const b = buildShape(o, 0, state.meshes); for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], b.min[k]); max[k] = Math.max(max[k], b.max[k]); } }
+  const others = p.objects.some((o) => o.mode === 'add');
+  const dx = others && state.resultBox ? state.resultBox.max[0] + 10 - min[0] : -(min[0] + max[0]) / 2;
+  const dy = -(min[1] + max[1]) / 2;
+  const objs = shapes.map((o) => {
+    const c = { ...o, id: uid(), pos: [round2(o.pos[0] + dx), round2(o.pos[1] + dy), o.pos[2]], tool: { id, kind, key: o.key, v } };
+    delete c.key;
+    delete c.apart;
+    if (!o.apart) c.group = name;
+    else c.name = `${c.name} (${name})`;
+    return c;
+  });
+  change((pr) => pr.objects.push(...objs));
+  const first = objs.find((o) => o.group) || objs[0];
+  select(first.id, true);
+  state.frameNext = true;
+  if (others) {
+    startSticking(first.id);
+    toast(`« ${name} » ajouté. Touche la face où le poser (ou à côté de la pièce pour le laisser sur le plateau). Ses réglages sont dans l'onglet Cotes.`, false, 7000);
+  } else toast(`« ${name} » ajouté. Ses réglages sont dans l'onglet Cotes.`, false, 5000);
+}
+
+// Refait les formes d'un outil avec de nouveaux réglages, au même endroit
+function rebuildTool(toolId, v) {
+  const p = state.project;
+  const members = p.objects.filter((o) => o.tool?.id === toolId);
+  if (!members.length) return;
+  const { kind } = members[0].tool, oldV = members[0].tool.v;
+  let fresh, old;
+  try { fresh = toolShapes(kind, v); old = toolShapes(kind, oldV); } catch (e) { toast(e.message, true); return renderDims(); }
+  const bad = templateProblem(fresh);
+  if (bad) { toast(`Réglage impossible avec les autres valeurs de l'outil (${bad}).`, true, 5000); return renderDims(); }
+  // Où est l'outil ? On compare une de ses formes (l'« ancre ») à sa place d'origine
+  const anchor = members.find((m) => !old.find((o) => o.key === m.tool.key)?.apart && old.some((o) => o.key === m.tool.key));
+  const oldA = anchor && old.find((o) => o.key === anchor.tool.key);
+  let q = [1, 0, 0, 0, 1, 0, 0, 0, 1], t = [0, 0, 0];
+  if (anchor) {
+    q = mul3(rotMatrix(anchor.rot), transpose3(rotMatrix(oldA.rot)));
+    const r = turnObjects([oldA], q, [0, 0, 0])[0];
+    t = anchor.pos.map((x, k) => x - r.pos[k]);
+  }
+  const solid = fresh.filter((o) => !o.apart);
+  const placed = new Map(turnObjects(solid, q, [0, 0, 0]).map((r, i) => [solid[i].key, r]));
+  // Les formes « à part » gardent leur décalage sur le plateau
+  const apartShift = (() => {
+    const m = members.find((x) => old.find((o) => o.key === x.tool.key)?.apart);
+    const o = m && old.find((y) => y.key === m.tool.key);
+    return o ? m.pos.map((x, k) => x - o.pos[k]) : [0, 0, 0];
+  })();
+  const first = members[0], group = members.find((m) => m.group)?.group, up = anchor?.up;
+  const byKey = new Map(members.map((m) => [m.tool.key, m]));
+  const objs = fresh.map((o) => {
+    const prev = byKey.get(o.key);
+    const c = { ...o, id: prev?.id || uid(), tool: { id: toolId, kind, key: o.key, v } };
+    delete c.key;
+    if (o.apart) {
+      delete c.apart;
+      c.pos = o.pos.map((x, k) => round2(x + apartShift[k]));
+      c.name = `${c.name} (${group || TEMPLATES[kind].label})`;
+    } else {
+      const r = placed.get(o.key);
+      c.rot = r.rot;
+      c.pos = r.pos.map((x, k) => round2(x + t[k]) || 0);
+      if (group) c.group = group;
+      if (up) c.up = up;
+    }
+    return c;
+  });
+  change((pr) => {
+    const at = pr.objects.findIndex((o) => o.id === first.id);
+    const rest = pr.objects.filter((o) => o.tool?.id !== toolId);
+    rest.splice(Math.min(at, rest.length), 0, ...objs);
+    pr.objects = rest;
+  });
+}
+
+function toolSection(o) {
+  const T = TEMPLATES[o.tool.kind];
+  if (!T) return el('div');
+  const sec = el('div', { class: 'section' }, el('h4', { textContent: `Outil : ${T.toolLabel || T.label}` }));
+  sec.append(el('p', { class: 'hint small', textContent: 'Change un réglage : toutes les formes de l\'outil sont refaites, au même endroit (même collées sur une face). Les retouches faites à la main sur une de ses formes sont alors perdues.' }));
+  const v = o.tool.v;
+  const set = (k) => (x) => rebuildTool(o.tool.id, { ...v, [k]: x });
+  for (const prm of T.params) {
+    const val = v[prm.k] ?? prm.def;
+    if (prm.kind === 'color') sec.append(colorRow(prm.label, val, set(prm.k)));
+    else if (prm.kind) sec.append(fieldRow(prm.label, prm.kind, val, prm.options, set(prm.k)));
+    else {
+      sec.append(numRow(prm.label, val, prm.unit ?? 'mm', prm.step || 1, (x) => {
+        if (!(x >= 0) || x > 2000) { toast('Valeur invalide.', true); return renderDims(); }
+        set(prm.k)(x);
+      }));
+      if (prm.help) sec.append(el('p', { class: 'hint small row-help', textContent: prm.help }));
+    }
+  }
+  sec.append(el('button', { class: 'ghost-btn', textContent: 'Garder ces formes telles quelles (ne plus les régler comme un outil)', onclick: () => {
+    const id = o.tool.id;
+    change((p) => { for (const m of p.objects) if (m.tool?.id === id) delete m.tool; });
+  } }));
+  return sec;
 }
 
 // =====================================================================
@@ -2424,6 +2728,9 @@ function bindUI() {
 
   for (const t of $$('.tab')) t.addEventListener('click', () => selectTab(t.dataset.tab));
   for (const b of $$('[data-add]')) b.addEventListener('click', () => addShape(b.dataset.add));
+  for (const [kind, T] of Object.entries(TEMPLATES)) {
+    $('#tool-kits').append(el('button', { 'data-kit': kind, onclick: () => insertTool(kind) }, el('span', { textContent: T.icon }), document.createTextNode(T.toolLabel || T.label)));
+  }
   initToolboxHelp();
 
   // Jeu de la pièce
@@ -2541,7 +2848,7 @@ async function start() {
   try {
     viewer = new Viewer($('#view'));
     viewer.setPlate(state.settings.plate);
-    viewer.onTap = (x, y) => (state.placing ? placeAt(x, y) : state.flatting ? flatAt(x, y) : state.measuring ? measureAt(x, y) : pickAt(x, y));
+    viewer.onTap = (x, y) => (state.sticking ? stickAt(x, y) : state.placing ? placeAt(x, y) : state.flatting ? flatAt(x, y) : state.measuring ? measureAt(x, y) : pickAt(x, y));
     viewer.onDragStart = dragStart;
     viewer.onDragMove = dragMove;
     viewer.onDragEnd = dragEnd;
@@ -2572,4 +2879,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };

@@ -86,6 +86,12 @@
 - **Modèles** : `charniere`, `clip`, `boitier`, `supporttel` dans `templates.js` (les formes « creuse » doivent venir AVANT l'axe de la charnière pour ne pas le percer).
 - Non testé sur un vrai Android ; aucune de ces pièces n'a été imprimée (jeux de la charnière à valider sur une vraie imprimante).
 
+## Coller / outils (v0.10–0.11) : points à connaître
+
+- `o.up` = normale (vers l'extérieur) de la face où la forme est collée. Absent = forme « droite » (dessous vers le bas). Modifier une rotation à la main dans Cotes efface `o.up`.
+- Tourner plusieurs formes ensemble : `turnObjects(objs, q, c)` (app.js) tourne chaque forme de la matrice `q` autour du point `c` et renvoie ses nouveaux angles et sa position (centre de la boîte tournée). Ne marche pas avec une répétition ou une symétrie (`canTurn` refuse).
+- Un outil = des formes normales + `o.tool`. Les retouches à la main d'une forme d'outil sont perdues si on change un réglage de l'outil (prévenu dans l'aide du bloc).
+
 ## Tests
 
 
@@ -131,6 +137,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.9.0 | **Plaque à incruster** (modèle `incruste` : plaque + creux de texte + lettres à coller à côté ; le texte creusé accepte `p.G` = élargissement des lettres de chaque côté, fait par un contour blanc dans `text.js`) ; option **Italique** (`f.italic`, `font: italic …` du canvas : vraie italique si la police en a une, sinon lettres penchées par le navigateur) ; `repair.js` : recoupe + soudure des miettes + doublons repliés. **Limite connue** : sur plaque ovale avec noms longs (surtout police machine) il peut rester quelques arêtes ouvertes (voir `tests/test_v90_incruste.py`, le calcul exact du creux sans CSG serait le correctif). |
 | 0.9.1 | **Rapidité** : l'aperçu ne répare plus rien (0,1 s sur un gros STL importé au lieu de 40 s) ; la réparation d'étanchéité (`repair.js`, `healReport`) se fait **seulement à l'export** (STL, 3MF, découpe), dans le worker, avec avancement, limitée en passes/temps (15 à 20 s pour 60 000 triangles, avertissement s'il reste des arêtes). **ZIP64** : `zip.js` lit les archives ZIP64 (3MF de MakerWorld / Bambu Studio). Test : `tests/zip64.mjs`, `tests/test_v91_zip64.py`. **Limite** : plaque prénom ovale à cadre, STL en un bloc : ~50 micro-arêtes (les pièces par couleur du 3MF sont étanches). |
 | 0.10.0 | **Vue en transparence** (bouton 👁 de la vue 3D : pièce à 30 % d'opacité + formes qui creusent en rouge pâle, `viewer.setXray` / `setHiddenShapes`) ; **Poser à plat** (bouton ⤓ : on touche une face, elle va sur le plateau ; toute la pièce ou seulement la forme / le groupe touché ; la face est ensuite remise droite, son plus long bord le long de X ou Y). Calculs de rotation dans `orient.js` (matrices 3×3 ↔ angles X/Y/Z). Test : `tests/test_v10_plat.py`. |
+| 0.11.0 | **Coller sur une face** (onglet Cotes, bloc « Coller sur une face ») : on touche la face d'une autre forme (même un STL importé), la forme ou tout son groupe s'y pose à plat dans le bon sens (repère de la face : `frameForNormal`, un texte reste lisible) ; une forme qui creuse s'y enfonce (dessus qui affleure). La direction de la face est gardée dans `o.up` : glisser au doigt fait suivre la surface (`slideOnSurface`), ⟲ ⟳ tournent sur la face, « Décoller » remet droit ; si la taille change, le côté collé reste sur la face (`contactOf` dans `change()`). **Outils tout faits** (Mallette) : chaque modèle (`TEMPLATES`) s'ajoute à la pièce en cours comme un groupe ; ses formes gardent `o.tool = {id, kind, key, v}` et ses réglages se changent dans Cotes (`rebuildTool` refait les formes au même endroit, même collées de biais) ; une forme de modèle `apart: true` (lettres à coller de la plaque à incruster) reste à part sur le plateau. Tests : `tests/test_v101_coller.py`, `tests/test_v11_outils.py`. |
 
 ## Idées en attente (proposées, pas encore faites)
 

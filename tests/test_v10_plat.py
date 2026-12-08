@@ -112,4 +112,4 @@ async def main():
         R['ok']=ok; R['tous_ok']=all(ok.values())
         print(json.dumps(R, ensure_ascii=False, indent=1)); print("ERREURS:", errs)
         await b.close()
-asyncio.run(main())
+if __name__ == '__main__': asyncio.run(main())

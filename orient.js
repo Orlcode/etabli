@@ -25,6 +25,8 @@ export function mul3(a, b) {
   return r;
 }
 
+export const transpose3 = (m) => [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]];
+
 export const apply3 = (m, v) => [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]];
 
 // Rotation d'un angle (degrés) autour d'un axe (formule de Rodrigues)

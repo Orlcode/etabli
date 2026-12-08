@@ -126,7 +126,7 @@ export const TEMPLATES = {
           const hh = depth + 0.4; // le creux dépasse un peu du dessus : coupe nette
           out.push({ key: 'creux', type: 'text', name: 'Creux des lettres', mode: 'sub', useJeu: false, part: 0, p: { S, H: hh, G: jeu }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, 0, r2(base - depth + hh / 2)] });
           const th = textShapes(v.txt, v.font, S, v.bold, 0, v.italic).height;
-          out.push({ key: 'lettres', type: 'text', name: 'Lettres à coller', mode: 'add', part: v.c2, p: { S, H: tl, G: 0 }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, r2(-(v.W / 2 + v.space + th / 2)), r2(tl / 2)] });
+          out.push({ key: 'lettres', apart: true, type: 'text', name: 'Lettres à coller', mode: 'add', part: v.c2, p: { S, H: tl, G: 0 }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, r2(-(v.W / 2 + v.space + th / 2)), r2(tl / 2)] });
         }
       }
       return out;

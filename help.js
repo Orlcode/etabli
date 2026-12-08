@@ -98,6 +98,7 @@ export const HELP = {
   'section:variantes': ['Variantes', 'Enregistre plusieurs jeux de valeurs de tes cotes nommées et passe de l\'un à l\'autre.', 'Exemple : « petit » et « grand » pour la même pièce.'],
   'section:jeupiece': ['Jeu de la pièce', 'L\'espace laissé pour que les pièces s\'emboîtent. Serré 0,1 ; normal 0,2 ; large 0,3 ; très large 0,4. Dépend de ton imprimante.', 'Exemple : fais un petit test avec un trou et une cheville.'],
   'section:decoupe': ['Couper en deux', 'Coupe la pièce par un plan pour imprimer une pièce plus grande que ton plateau, avec des plots pour recoller les moitiés.', 'Exemple : couper en hauteur à mi-pièce, 2 plots Ø 5.'],
+  'section:coller': ['Coller sur une face', 'Pour assembler : touche le bouton, puis la face d\'une autre forme (pavé, cylindre, fichier STL importé…). La forme se pose à plat sur cette face, dans le bon sens, et s\'y colle. Ensuite, fais-la glisser au doigt : elle suit la surface. Les boutons ⟲ ⟳ la tournent sur la face.', 'Exemple : coller un cylindre sur le côté d\'une boîte pour faire une poignée.'],
   'section:esquisse': ['Dessin', 'Touche pour ajouter un point, touche un trait pour y insérer un point, glisse un point pour le déplacer. Les nombres X / Y servent aux valeurs précises.', 'Exemple : un rectangle de 40 × 20 : bouge deux points, ou tape leurs valeurs.'],
 };
 
@@ -107,6 +108,7 @@ export const SECTION_HELP = {
   'Aligner sur une autre forme': 'section:aligner', 'Groupe': 'section:groupe',
   'Fusionner avec d\'autres formes': 'section:fusionner', 'Coque creuse': 'section:coque',
   'Arêtes choisies (chanfrein / congé)': 'section:aretes',
+  'Coller sur une face': 'section:coller',
   'Dessin du contour': 'section:esquisse', 'Profil à faire tourner': 'section:esquisse',
 };
 export const LABEL_HELP = {
