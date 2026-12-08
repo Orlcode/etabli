@@ -57,14 +57,14 @@ void main(){ vNor = aNor; gl_Position = uMVP * vec4(aPos, 1.0); }`;
 
 const MESH_FS = `
 precision mediump float;
-varying vec3 vNor; uniform vec3 uColor; uniform vec3 uLight;
+varying vec3 vNor; uniform vec3 uColor; uniform vec3 uLight; uniform float uAlpha;
 void main(){
   vec3 n = normalize(vNor);
   if (!gl_FrontFacing) n = -n;
   float key  = max(dot(n, normalize(uLight)), 0.0);
   float fill = max(dot(n, normalize(vec3(-0.4, -0.6, 0.5))), 0.0);
   float top  = max(n.z, 0.0);
-  gl_FragColor = vec4(uColor * (0.28 + 0.55 * key + 0.17 * fill + 0.10 * top), 1.0);
+  gl_FragColor = vec4(uColor * (0.28 + 0.55 * key + 0.17 * fill + 0.10 * top), uAlpha);
 }`;
 
 const LINE_VS = `
@@ -104,6 +104,8 @@ export class Viewer {
     this.ghostBuf = gl.createBuffer();
     this.ghostNorBuf = gl.createBuffer();
     this.ghostCount = 0;
+    this.xray = false; // vue « en transparence » : on voit à travers la pièce
+    this.hidden = []; // formes cachées montrées en transparence (ex. les formes qui creusent)
     this.ghostColor = [0.3, 0.6, 1];
     this.onTap = null; // fonction appelée quand on touche la vue (sélection)
     this.color = [0.95, 0.55, 0.2];
@@ -160,6 +162,23 @@ export class Viewer {
     if (b && this.meshes.length) this.bbox = b;
     this.requestRender();
   }
+
+  // Formes montrées seulement en transparence : list = [{ tris, color }]
+  setHiddenShapes(list) {
+    const gl = this.gl;
+    for (const m of this.hidden) { gl.deleteBuffer(m.posBuf); gl.deleteBuffer(m.norBuf); }
+    this.hidden = (list || []).filter((m) => m.tris.length).map(({ tris, color }) => {
+      const posBuf = gl.createBuffer(), norBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, tris, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, norBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, faceNormals(tris), gl.STATIC_DRAW);
+      return { posBuf, norBuf, count: tris.length / 3, color };
+    });
+    this.requestRender();
+  }
+
+  setXray(on) { this.xray = !!on; this.requestRender(); }
 
   setMesh(pos, b) { this.setMeshes([{ tris: pos, color: this.color }], b); }
 
@@ -271,15 +290,34 @@ export class Viewer {
     gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
     // La lumière principale vient de la caméra, un peu au-dessus
     gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uLight'), [eye[0] - this.target[0], eye[1] - this.target[1], eye[2] - this.target[2] + this.dist * 0.5]);
-    for (const m of this.meshes) {
-      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.tint || m.color);
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
-      gl.enableVertexAttribArray(ap);
-      gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, m.norBuf);
-      gl.enableVertexAttribArray(an);
-      gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, m.count);
+    const uAlpha = gl.getUniformLocation(this.meshProg, 'uAlpha');
+    const drawList = (list, color) => {
+      for (const m of list) {
+        gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), color || m.color);
+        gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
+        gl.enableVertexAttribArray(ap);
+        gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, m.norBuf);
+        gl.enableVertexAttribArray(an);
+        gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, m.count);
+      }
+    };
+    if (this.xray) {
+      // Transparence : on ne remplit pas la « profondeur » (chaque face reste
+      // visible derrière les autres) et on mélange les couleurs.
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.uniform1f(uAlpha, 0.16);
+      drawList(this.hidden);
+      gl.uniform1f(uAlpha, 0.3);
+      drawList(this.meshes, this.tint);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    } else {
+      gl.uniform1f(uAlpha, 1);
+      drawList(this.meshes, this.tint);
     }
     gl.disableVertexAttribArray(an);
 
@@ -290,6 +328,7 @@ export class Viewer {
       const an = gl.getAttribLocation(this.meshProg, 'aNor');
       gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
       gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.ghostColor);
+      gl.uniform1f(gl.getUniformLocation(this.meshProg, 'uAlpha'), 1);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostBuf);
       gl.enableVertexAttribArray(ap);
       gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
@@ -324,12 +363,16 @@ export class Viewer {
 
   // Petite image de la vue, pour la liste des projets
   thumbnail(size = 160) {
+    const xr = this.xray;
+    this.xray = false; // la vignette montre toujours la pièce pleine
     this.render();
+    this.xray = xr;
     const t = document.createElement('canvas');
     t.width = t.height = size;
     const ctx = t.getContext('2d');
     const c = this.canvas, s = Math.min(c.width, c.height);
     ctx.drawImage(c, (c.width - s) / 2, (c.height - s) / 2, s, s, 0, 0, size, size);
+    if (xr) this.requestRender();
     return t.toDataURL('image/jpeg', 0.75);
   }
 

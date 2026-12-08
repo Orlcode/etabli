@@ -86,6 +86,8 @@
     <div class="overlay-calc" id="overlay-calc" hidden>Calcul…</div>
     <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue">⤢</button>
     <button class="view-btn second" id="measure-btn" aria-label="Mesurer">📏</button>
+    <button class="view-btn third" id="xray-btn" aria-label="Voir en transparence" title="Voir tout le projet en transparence">👁</button>
+    <button class="view-btn fourth" id="flat-btn" aria-label="Poser à plat sur une face" title="Poser à plat : touche la face qui doit aller sur le plateau">⤓</button>
     <button class="quick-del" id="quick-del" aria-label="Supprimer la forme choisie" title="Supprimer cette forme" hidden>🗑</button>
     <div class="measure-card" id="measure-card" hidden>
       <div id="measure-text"></div>
@@ -93,6 +95,14 @@
         <button id="plug-btn" class="primary small" hidden>Boucher ce trou</button>
         <button id="fill-btn" class="primary small" hidden>Remplir cette zone</button>
         <button id="measure-close" class="ghost-small">Terminer</button>
+      </div>
+    </div>
+    <div class="measure-card" id="flat-card" hidden>
+      <div id="flat-text"></div>
+      <div class="measure-actions">
+        <button id="flat-all" class="primary small">Poser toute la pièce</button>
+        <button id="flat-one" class="primary small" hidden>Seulement cette forme</button>
+        <button id="flat-close" class="ghost-small">Terminer</button>
       </div>
     </div>
   </div>

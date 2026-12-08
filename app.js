@@ -17,6 +17,7 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
+import { rotBetween, turnRot, turnedBox, triNormal, regionNormal, frameForNormal, mul3, axisAngle, apply3, unit } from './orient.js';
 import { SHAPES, SCREWS, THREAD_SIZES, EDGE_LIST, shellOK, checkSketch, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
@@ -29,7 +30,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.9.1';
+export const VERSION = '0.10.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -313,6 +314,10 @@ function makeObject(kind, project) {
 
 function openEditor(project, selectId) {
   state.measuring = false;
+  state.flatting = false;
+  state.flatPick = null;
+  $('#flat-btn').classList.remove('active');
+  $('#flat-card').hidden = true;
   $('#measure-btn').classList.remove('active');
   $('#measure-card').hidden = true;
   normalizeObjects(project);
@@ -509,7 +514,7 @@ function allTris(o) {
 
 function updateGhost() {
   state.selBox = null;
-  if (state.measuring) { placeQuickDel(); return; }
+  if (state.measuring || state.flatting) { placeQuickDel(); return; }
   const o = selected();
   if (!o) { viewer.setGhost(null); placeQuickDel(); return; }
   try {
@@ -531,7 +536,7 @@ function placeQuickDel() {
   if (!btn || !viewer) return;
   const o = selected();
   const b = state.selBox;
-  if (!o || !b || o.tpl || state.measuring || state.placing) { btn.hidden = true; return; }
+  if (!o || !b || o.tpl || state.measuring || state.placing || state.flatting) { btn.hidden = true; return; }
   let x = -Infinity, y = Infinity, seen = 0;
   for (let i = 0; i < 8; i++) {
     const s = viewer.toScreen([i & 1 ? b.max[0] : b.min[0], i & 2 ? b.max[1] : b.min[1], i & 4 ? b.max[2] : b.min[2]]);
@@ -1198,6 +1203,7 @@ function onResult({ id, parts, tris: unionTris, healed, open, progress, error })
   const b = bounds(tris);
   state.resultBox = tris.length ? b : null;
   viewer.setMeshes(state.parts.map((p) => ({ tris: p.tris, color: partColor(p.part) })), b);
+  if (state.xray) updateHiddenShapes();
 
   const plate = state.settings.plate;
   let warn = '';
@@ -1951,7 +1957,7 @@ const snap = (v) => Math.round(v / SNAP) * SNAP;
 
 function dragStart(x, y) {
   const o = selected();
-  if (!o || o.tpl || state.measuring || state.placing) return false;
+  if (!o || o.tpl || state.measuring || state.placing || state.flatting) return false;
   const { origin, dir } = viewer.pickRay(x, y);
   let t = Infinity;
   try { t = rayHit(origin, dir, allTris(o)); } catch { /* forme invalide */ } // toutes les copies (répétition)
@@ -2039,10 +2045,181 @@ function placeAt(x, y) {
   toast(`Forme placée en X ${fmt(round2(P[0]))} · Y ${fmt(round2(P[1]))} · Z ${fmt(round2(P[2]))}.`);
 }
 
+
+// =====================================================================
+//  VUE EN TRANSPARENCE (v0.10)
+// ---------------------------------------------------------------------
+//  On voit à travers la pièce : les trous, les formes cachées dedans, et
+//  en rouge pâle toutes les formes qui creusent (même là où elles ne
+//  touchent rien).
+// =====================================================================
+function setXray(on) {
+  state.xray = on;
+  $('#xray-btn').classList.toggle('active', on);
+  viewer.setXray(on);
+  updateHiddenShapes();
+  toast(on ? 'Vue en transparence : touche 👁 à nouveau pour revenir à la vue normale.' : 'Vue normale.', false, 2500);
+}
+
+function updateHiddenShapes() {
+  if (!state.xray || !state.project) { viewer.setHiddenShapes([]); return; }
+  const list = [];
+  for (const o of state.project.objects) {
+    if (o.mode === 'add') continue;
+    try { list.push({ tris: allTris(o), color: o.mode === 'int' ? GHOST_INT : GHOST_SUB }); } catch { /* forme invalide */ }
+  }
+  viewer.setHiddenShapes(list);
+}
+
+// =====================================================================
+//  TOURNER DES FORMES ENSEMBLE (poser à plat, coller sur une face)
+// ---------------------------------------------------------------------
+//  q = rotation (matrice 3×3), c = point fixe. Chaque forme tourne comme
+//  si elle était collée aux autres : on renvoie ses nouveaux angles et sa
+//  nouvelle position (= centre de sa boîte une fois tournée).
+// =====================================================================
+function canTurn(objs) {
+  if (objs.some((o) => o.tpl)) return 'Ces formes viennent d\'un modèle : détache le modèle (onglet Modèle, en bas) pour pouvoir les tourner librement.';
+  if (objs.some((o) => (o.rep && o.rep.type !== 'none') || (o.sym && Object.keys(o.sym).length))) return 'Une forme avec une répétition ou une symétrie ne peut pas être tournée ainsi (les copies ne suivraient pas). Retire la répétition, ou utilise « Fusionner ».';
+  return null;
+}
+
+function turnObjects(objs, q, c = null) {
+  const built = objs.map((o) => ({ o, poly: buildShape(o, 0, state.meshes) }));
+  if (!c) {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const { poly } of built) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], poly.min[k]); max[k] = Math.max(max[k], poly.max[k]); }
+    c = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
+  }
+  return built.map(({ o, poly }) => {
+    const b = turnedBox(poly.pos, q, c);
+    return { id: o.id, mode: o.mode, rot: turnRot(q, o.rot), pos: [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2), min: b.min, max: b.max };
+  });
+}
+
+// Range le résultat de turnObjects dans le projet (dans un change())
+function storeTurned(p, res, shift = [0, 0, 0]) {
+  for (const r of res) {
+    const t = find(p, r.id);
+    if (!t) continue;
+    t.rot = r.rot;
+    t.pos = r.pos.map((v, k) => round2(v + shift[k]));
+    dropFormulas(t, ['pos.0', 'pos.1', 'pos.2', 'rot.0', 'rot.1', 'rot.2']);
+  }
+}
+
+// =====================================================================
+//  POSER À PLAT (v0.10) : la face touchée va sur le plateau
+// =====================================================================
+function setFlatting(on) {
+  if (on && state.measuring) setMeasuring(false);
+  state.placing = null;
+  state.flatting = on;
+  state.flatPick = null;
+  $('#flat-btn').classList.toggle('active', on);
+  $('#flat-card').hidden = true;
+  if (on) {
+    viewer.setGhost(null);
+    toast('Poser à plat : touche la face de la pièce qui doit aller sur le plateau.', false, 5000);
+  } else updateGhost();
+  placeQuickDel();
+}
+
+// Forme « qui ajoute » touchée par le rayon (la plus proche)
+function addShapeHit(origin, dir) {
+  let best = Infinity, hit = null;
+  for (const o of state.project.objects) {
+    if (o.mode !== 'add') continue;
+    try { const t = rayHit(origin, dir, allTris(o)); if (t < best) { best = t; hit = o; } } catch { /* forme invalide */ }
+  }
+  return hit;
+}
+
+// Face touchée sur la pièce : { point, n (normale vers l'extérieur), region (triangles de la face) }
+function faceAt(x, y) {
+  const tris = state.result;
+  if (!tris.length) return null;
+  const { origin, dir } = viewer.pickRay(x, y);
+  const { t, i } = rayPick(origin, dir, tris);
+  if (i < 0) return null;
+  const point = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
+  let n = triNormal(tris, i), region = [i], flat = false;
+  try {
+    const r = analyze(tris, i, point);
+    if (r.kind === 'plane' && r.region.length) {
+      // On ne garde que les triangles vraiment dans le plan de la face
+      const reg = r.region.filter((j) => { const m = triNormal(tris, j); return m[0] * n[0] + m[1] * n[1] + m[2] * n[2] > 0.999; });
+      if (reg.length) { region = reg; n = regionNormal(tris, reg); flat = true; }
+    }
+  } catch { /* on garde le triangle seul */ }
+  // Bord le plus long de la face (sert à la remettre droite après l'avoir tournée)
+  let edge = null;
+  if (flat) {
+    const key = (a) => a.map((v) => Math.round(v * 1000)).join(',');
+    const count = new Map();
+    for (const j of region) for (let e = 0; e < 3; e++) {
+      const o = j * 9, a = [tris[o + e * 3], tris[o + e * 3 + 1], tris[o + e * 3 + 2]], b = [tris[o + ((e + 1) % 3) * 3], tris[o + ((e + 1) % 3) * 3 + 1], tris[o + ((e + 1) % 3) * 3 + 2]];
+      const k = [key(a), key(b)].sort().join('|');
+      const c = count.get(k);
+      count.set(k, c ? { ...c, n: c.n + 1 } : { a, b, n: 1 });
+    }
+    let best = 0;
+    for (const { a, b, n: c } of count.values()) {
+      if (c !== 1) continue; // arête partagée par deux triangles de la face : pas un bord
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      if (l > best) { best = l; edge = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]; }
+    }
+  }
+  return { point, n, region, flat, origin, dir, edge };
+}
+
+function flatAt(x, y) {
+  const f = faceAt(x, y);
+  if (!f) { $('#flat-card').hidden = true; viewer.setGhost(null); return toast('Rien touché : touche une face de la pièce.', true); }
+  const owner = addShapeHit(f.origin, f.dir);
+  state.flatPick = { n: f.n, edge: f.edge, owner: owner?.id || null };
+  viewer.setGhost(regionTris(state.result, f.region), [1, 0.84, 0.2]);
+  const others = state.project.objects.filter((o) => o.mode === 'add').length > 1;
+  const one = $('#flat-one');
+  one.hidden = !owner || !others;
+  if (owner) one.textContent = owner.group ? `Seulement le groupe « ${owner.group} »` : `Seulement « ${owner.name} »`;
+  $('#flat-text').innerHTML = `<b>Face choisie</b> (en jaune)${f.flat ? '' : ' <span class="m-sub">— surface courbe : on prend le petit morceau touché</span>'}<div class="m-sub">Elle va être tournée vers le bas et posée sur le plateau.</div>`;
+  $('#flat-card').hidden = false;
+}
+
+function layFlat(scope) {
+  const fp = state.flatPick;
+  if (!fp) return;
+  const p = state.project;
+  const owner = fp.owner && find(p, fp.owner);
+  const objs = scope === 'one' && owner ? (owner.group ? groupMembers(p, owner.group) : [owner]) : p.objects.slice();
+  const why = canTurn(objs);
+  if (why) return toast(why, true, 6000);
+  let q = rotBetween(fp.n, [0, 0, -1]);
+  // On remet la pièce « droite » : le plus long bord de la face suit X ou Y
+  // (le plus petit quart de tour possible), pour qu'elle soit bien rangée sur le plateau.
+  if (fp.edge) {
+    const d = apply3(q, fp.edge);
+    let a = (Math.atan2(d[1], d[0]) * 180) / Math.PI;
+    a = ((a % 90) + 90) % 90;
+    if (a > 45) a -= 90;
+    if (Math.abs(a) > 1e-6) q = mul3(axisAngle([0, 0, 1], -a), q);
+  }
+  let res;
+  try { res = turnObjects(objs, q); } catch (e) { return toast(e.message, true); }
+  // Puis on pose le tout sur le plateau (le plus bas des formes qui ajoutent à Z = 0)
+  const adds = res.filter((r) => r.mode === 'add');
+  const zmin = Math.min(...(adds.length ? adds : res).map((r) => r.min[2]));
+  change((pr) => storeTurned(pr, res, [0, 0, -zmin]));
+  setFlatting(false);
+  toast(scope === 'one' && owner ? `« ${owner.group || owner.name} » posée à plat sur la face choisie. ↶ pour annuler.` : 'Pièce posée à plat sur la face choisie. ↶ pour annuler.', false, 5000);
+}
+
 // =====================================================================
 //  OUTIL MESURER
 // =====================================================================
 function setMeasuring(on) {
+  if (on && state.flatting) setFlatting(false);
   state.measuring = on;
   state.lastPoint = null;
   state.lastHole = null;
@@ -2268,6 +2445,11 @@ function bindUI() {
   $('#plug-btn').addEventListener('click', plugHole);
   $('#quick-del').addEventListener('click', quickDelete);
   $('#fill-btn').addEventListener('click', fillHere);
+  $('#xray-btn').addEventListener('click', () => setXray(!state.xray));
+  $('#flat-btn').addEventListener('click', () => setFlatting(!state.flatting));
+  $('#flat-all').addEventListener('click', () => layFlat('all'));
+  $('#flat-one').addEventListener('click', () => layFlat('one'));
+  $('#flat-close').addEventListener('click', () => setFlatting(false));
 
   // Poignée pour régler la taille de la vue 3D / du panneau de commandes
   const editor = $('#editor');
@@ -2359,7 +2541,7 @@ async function start() {
   try {
     viewer = new Viewer($('#view'));
     viewer.setPlate(state.settings.plate);
-    viewer.onTap = (x, y) => (state.placing ? placeAt(x, y) : state.measuring ? measureAt(x, y) : pickAt(x, y));
+    viewer.onTap = (x, y) => (state.placing ? placeAt(x, y) : state.flatting ? flatAt(x, y) : state.measuring ? measureAt(x, y) : pickAt(x, y));
     viewer.onDragStart = dragStart;
     viewer.onDragMove = dragMove;
     viewer.onDragEnd = dragEnd;
@@ -2390,4 +2572,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
