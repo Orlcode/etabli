@@ -24,7 +24,7 @@ import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -334,6 +334,7 @@ function change(fn, { rebuildForm = true } = {}) {
   const bottoms = new Map();
   for (const o of p.objects) if (o.mode === 'add') { try { bottoms.set(o.id, [o.pos[2], shapeOf(o).poly.min[2]]); } catch { /* ignorée */ } }
   fn(p);
+  normalizeObjects(p); // complète les réglages manquants des formes ajoutées (évite les « NaN »)
   const errs = applyFormulas(p, checkDim); // les cotes en formule suivent les cotes nommées
   if (errs.length) toast(`Formule : ${errs[0]}`, true);
   // …et si sa taille ou sa rotation a changé (mais pas sa hauteur Z), elle
@@ -1148,6 +1149,11 @@ function measureAt(x, y) {
   if (r.kind === 'cyl') {
     const c = r.base;
     lines.push(`<b>${r.hole ? 'Trou' : 'Cylindre'} Ø ${fmt(r.D)} mm</b> · ${r.hole ? 'profondeur' : 'hauteur'} ${fmt(r.depth)} mm`);
+    // Détail de chaque partie : paroi droite, fraisure (cône)
+    for (const g of r.segments) {
+      if (g.type === 'cone') lines.push(`<span class="m-sub">• Fraisure (cône) : Ø ${fmt(2 * g.r0)} → Ø ${fmt(2 * g.r1)} sur ${fmt(g.s1 - g.s0)} mm</span>`);
+      else if (r.segments.length > 1) lines.push(`<span class="m-sub">• Paroi droite : Ø ${fmt(2 * g.r0)} sur ${fmt(g.s1 - g.s0)} mm</span>`);
+    }
     lines.push(`<span class="m-sub">Centre (bas) : X ${fmt(c[0])} · Y ${fmt(c[1])} · Z ${fmt(c[2])} — axe ${axisName(r.axis)}</span>`);
     if (r.hole) state.lastHole = r;
   } else {
@@ -1171,19 +1177,33 @@ function measureAt(x, y) {
 function plugHole() {
   const h = state.lastHole;
   if (!h) return;
-  const D = round2(h.D + PLUG_EXTRA), H = round2(h.depth);
   const a = h.axis;
-  const mid = [0, 1, 2].map((k) => h.base[k] + a[k] * (h.depth / 2));
+  const rot = rotationForAxis(a); // l'axe Z de la forme suit l'axe du trou
   const p = state.project;
   const count = p.objects.filter((o) => o.name.startsWith('Bouchon')).length + 1;
-  const obj = {
-    id: uid(), type: 'cyl', name: `Bouchon ${count}`, mode: 'add', p: { D, H, Di: 0 },
-    pos: [round2(mid[0]), round2(mid[1]), round2(mid[2])], rot: rotationForAxis(a), useJeu: true,
-  };
+  // Un morceau de bouchon par partie du trou (paroi droite, fraisure…),
+  // chacun un peu plus large que le trou pour bien fusionner avec la matière.
+  const objs = h.segments.map((g, i) => {
+    const H = round2(Math.max(0.1, g.s1 - g.s0));
+    const rB = g.r0 + PLUG_EXTRA / 2, rT = g.r1 + PLUG_EXTRA / 2;
+    // La position d'une forme = centre de sa boîte englobante. Pour un cône
+    // incliné, ce centre n'est pas au milieu de l'axe : on calcule l'écart.
+    const off = [0, 1, 2].map((k) => {
+      const sk = Math.sqrt(Math.max(0, 1 - a[k] * a[k]));
+      const lo = Math.min(-a[k] * H / 2 - rB * sk, a[k] * H / 2 - rT * sk);
+      const hi = Math.max(-a[k] * H / 2 + rB * sk, a[k] * H / 2 + rT * sk);
+      return (lo + hi) / 2;
+    });
+    const mid = [0, 1, 2].map((k) => round2(h.base[k] + a[k] * ((g.s0 + g.s1) / 2) + off[k]));
+    const name = h.segments.length > 1 ? `Bouchon ${count}${'abcdef'[i] || i}` : `Bouchon ${count}`;
+    if (g.type === 'cone')
+      return { id: uid(), type: 'cone', name, mode: 'add', part: 0, p: { D1: round2(2 * g.r0 + PLUG_EXTRA), D2: round2(2 * g.r1 + PLUG_EXTRA), H }, pos: mid, rot, useJeu: true };
+    return { id: uid(), type: 'cyl', name, mode: 'add', part: 0, p: { D: round2(2 * g.r0 + PLUG_EXTRA), H, Di: 0, c: 0, cb: 0 }, pos: mid, rot, useJeu: true };
+  });
   setMeasuring(false);
-  change((pr) => pr.objects.push(obj));
-  select(obj.id);
-  toast(`Trou bouché : cylindre Ø ${fmt(D)} × ${fmt(H)} mm ajouté.`);
+  change((pr) => pr.objects.push(...objs));
+  select(objs[0].id);
+  toast(objs.length > 1 ? `Trou bouché : ${objs.length} formes ajoutées (paroi + fraisure).` : `Trou bouché : cylindre Ø ${fmt(objs[0].p.D)} × ${fmt(objs[0].p.H)} mm ajouté.`);
 }
 
 // --- Export -----------------------------------------------------------
