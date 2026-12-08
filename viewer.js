@@ -1,0 +1,324 @@
+// =====================================================================
+//  viewer.js — La vue 3D
+// ---------------------------------------------------------------------
+//  On dessine avec WebGL, le moteur 3D intégré à tous les navigateurs
+//  (il utilise la puce graphique du téléphone).
+//
+//  Gestes :
+//   - 1 doigt (ou clic gauche)         → tourner autour de la pièce
+//   - 2 doigts écartés/rapprochés      → zoomer
+//   - 2 doigts qui glissent ensemble   → déplacer la vue
+//   - molette / clic droit (sur PC)    → zoomer / déplacer
+//   - double appui                     → recentrer la vue
+// =====================================================================
+
+import { faceNormals } from './geometry.js';
+
+// --- Mathématiques de la caméra (matrices 4x4) -------------------------
+function perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2), nf = 1 / (near - far);
+  return [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + near) * nf, -1, 0, 0, 2 * far * near * nf, 0];
+}
+
+function lookAt(eye, target, up) {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  let l = Math.hypot(zx, zy, zz); zx /= l; zy /= l; zz /= l;
+  let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+  l = Math.hypot(xx, xy, xz) || 1; xx /= l; xy /= l; xz /= l;
+  const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+  return [
+    xx, yx, zx, 0, xy, yy, zy, 0, xz, yz, zz, 0,
+    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+    -(zx * eye[0] + zy * eye[1] + zz * eye[2]), 1,
+  ];
+}
+
+function mul4(a, b) {
+  // résultat = a × b (matrices rangées colonne par colonne, comme WebGL)
+  const r = new Array(16);
+  for (let c = 0; c < 4; c++)
+    for (let rI = 0; rI < 4; rI++) {
+      let s = 0;
+      for (let k = 0; k < 4; k++) s += a[k * 4 + rI] * b[c * 4 + k];
+      r[c * 4 + rI] = s;
+    }
+  return r;
+}
+
+// --- Programmes de dessin (« shaders ») ---------------------------------
+// Ce sont de petits programmes exécutés par la puce graphique pour
+// chaque sommet (position) et chaque pixel (couleur + éclairage).
+const MESH_VS = `
+attribute vec3 aPos; attribute vec3 aNor;
+uniform mat4 uMVP; varying vec3 vNor;
+void main(){ vNor = aNor; gl_Position = uMVP * vec4(aPos, 1.0); }`;
+
+const MESH_FS = `
+precision mediump float;
+varying vec3 vNor; uniform vec3 uColor; uniform vec3 uLight;
+void main(){
+  vec3 n = normalize(vNor);
+  if (!gl_FrontFacing) n = -n;
+  float key  = max(dot(n, normalize(uLight)), 0.0);
+  float fill = max(dot(n, normalize(vec3(-0.4, -0.6, 0.5))), 0.0);
+  float top  = max(n.z, 0.0);
+  gl_FragColor = vec4(uColor * (0.28 + 0.55 * key + 0.17 * fill + 0.10 * top), 1.0);
+}`;
+
+const LINE_VS = `
+attribute vec3 aPos; uniform mat4 uMVP;
+void main(){ gl_Position = uMVP * vec4(aPos, 1.0); }`;
+
+const LINE_FS = `
+precision mediump float; uniform vec4 uColor;
+void main(){ gl_FragColor = uColor; }`;
+
+function compile(gl, vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+
+export class Viewer {
+  constructor(canvas) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl', { antialias: true, preserveDrawingBuffer: true });
+    if (!gl) throw new Error("Ton navigateur n'a pas WebGL : la vue 3D est impossible.");
+    this.gl = gl;
+    this.meshProg = compile(gl, MESH_VS, MESH_FS);
+    this.lineProg = compile(gl, LINE_VS, LINE_FS);
+    this.posBuf = gl.createBuffer();
+    this.norBuf = gl.createBuffer();
+    this.gridBuf = gl.createBuffer();
+    this.minorBuf = gl.createBuffer();
+    this.plateBuf = gl.createBuffer();
+    this.count = 0;
+    this.color = [0.95, 0.55, 0.2];
+    this.size = [20, 20, 20];
+
+    // Caméra « orbitale » : elle tourne autour d'un point (target)
+    this.theta = -Math.PI / 2 + 0.6; // angle horizontal
+    this.phi = 0.55; // angle vertical
+    this.dist = 200;
+    this.target = [0, 0, 10];
+
+    this.setPlate([256, 256, 256]);
+    this.bindGestures();
+    new ResizeObserver(() => this.requestRender()).observe(canvas);
+    this.requestRender();
+  }
+
+  setPlate(plate) {
+    this.plate = plate;
+    const [px, py] = plate;
+    const hx = px / 2, hy = py / 2;
+    const major = [], minor = [];
+    // Lignes tous les 10 mm, plus marquées tous les 50 mm
+    for (let x = -Math.floor(hx / 10) * 10; x <= hx; x += 10) (x % 50 === 0 ? major : minor).push(x, -hy, 0, x, hy, 0);
+    for (let y = -Math.floor(hy / 10) * 10; y <= hy; y += 10) (y % 50 === 0 ? major : minor).push(-hx, y, 0, hx, y, 0);
+    major.push(-hx, -hy, 0, hx, -hy, 0, hx, -hy, 0, hx, hy, 0, hx, hy, 0, -hx, hy, 0, -hx, hy, 0, -hx, -hy, 0);
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(major), gl.STATIC_DRAW);
+    this.gridCount = major.length / 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.minorBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(minor), gl.STATIC_DRAW);
+    this.minorCount = minor.length / 3;
+    const z = -0.05;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-hx, -hy, z, hx, -hy, z, hx, hy, z, -hx, -hy, z, hx, hy, z, -hx, hy, z]), gl.STATIC_DRAW);
+    this.requestRender();
+  }
+
+  // Envoie une forme à la puce graphique
+  setMesh(pos, size) {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.norBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, faceNormals(pos), gl.STATIC_DRAW);
+    this.count = pos.length / 3;
+    this.size = size;
+    this.requestRender();
+  }
+
+  setColor(rgb) { this.color = rgb; this.requestRender(); }
+
+  // Recadre la vue pour voir toute la pièce
+  frame() {
+    const [sx, sy, sz] = this.size;
+    const r = Math.max(Math.hypot(sx, sy, sz) / 2, 5);
+    this.target = [0, 0, sz / 2];
+    this.dist = r / Math.sin(Math.PI / 8) * 1.05;
+    this.theta = -Math.PI / 2 + 0.6;
+    this.phi = 0.55;
+    this.requestRender();
+  }
+
+  eye() {
+    const c = Math.cos(this.phi);
+    return [
+      this.target[0] + this.dist * c * Math.cos(this.theta),
+      this.target[1] + this.dist * c * Math.sin(this.theta),
+      this.target[2] + this.dist * Math.sin(this.phi),
+    ];
+  }
+
+  requestRender() {
+    if (this.pending) return;
+    this.pending = true;
+    requestAnimationFrame(() => { this.pending = false; this.render(); });
+  }
+
+  render() {
+    const gl = this.gl, c = this.canvas;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(c.clientWidth * dpr)), h = Math.max(1, Math.round(c.clientHeight * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0.13, 0.14, 0.16, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+
+    const eye = this.eye();
+    const proj = perspective(Math.PI / 4, w / h, this.dist / 200, this.dist * 20 + 2000);
+    const mvp = mul4(proj, lookAt(eye, this.target, [0, 0, 1]));
+
+    // 1) Plateau : surface + quadrillage
+    gl.useProgram(this.lineProg);
+    const lp = gl.getAttribLocation(this.lineProg, 'aPos');
+    const lc = gl.getUniformLocation(this.lineProg, 'uColor');
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.lineProg, 'uMVP'), false, mvp);
+    gl.enableVertexAttribArray(lp);
+    const below = eye[2] < 0; // vue de dessous : plateau en transparence
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.plateBuf);
+    gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4fv(lc, below ? [0.2, 0.22, 0.26, 0.35] : [0.2, 0.22, 0.26, 1]);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.minorBuf);
+    gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4fv(lc, [0.32, 0.34, 0.38, 0.7]);
+    gl.drawArrays(gl.LINES, 0, this.minorCount);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.gridBuf);
+    gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+    gl.uniform4fv(lc, [0.48, 0.5, 0.55, 0.9]);
+    gl.drawArrays(gl.LINES, 0, this.gridCount);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    // 2) La pièce
+    if (this.count) {
+      gl.useProgram(this.meshProg);
+      const ap = gl.getAttribLocation(this.meshProg, 'aPos');
+      const an = gl.getAttribLocation(this.meshProg, 'aNor');
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
+      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.color);
+      // La lumière principale vient de la caméra, un peu au-dessus
+      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uLight'), [eye[0] - this.target[0], eye[1] - this.target[1], eye[2] - this.target[2] + this.dist * 0.5]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+      gl.enableVertexAttribArray(ap);
+      gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.norBuf);
+      gl.enableVertexAttribArray(an);
+      gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, this.count);
+      gl.disableVertexAttribArray(an);
+    }
+  }
+
+  // Petite image de la vue, pour la liste des projets
+  thumbnail(size = 160) {
+    this.render();
+    const t = document.createElement('canvas');
+    t.width = t.height = size;
+    const ctx = t.getContext('2d');
+    const c = this.canvas, s = Math.min(c.width, c.height);
+    ctx.drawImage(c, (c.width - s) / 2, (c.height - s) / 2, s, s, 0, 0, size, size);
+    return t.toDataURL('image/jpeg', 0.75);
+  }
+
+  // --- Gestes tactiles et souris ---------------------------------------
+  bindGestures() {
+    const c = this.canvas;
+    const pts = new Map();
+    let last = null;
+    let lastTap = 0;
+
+    const snapshot = () => {
+      const a = [...pts.values()];
+      if (a.length === 1) return { x: a[0].x, y: a[0].y, d: 0 };
+      const [p, q] = a;
+      return { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, d: Math.hypot(p.x - q.x, p.y - q.y) };
+    };
+
+    c.addEventListener('pointerdown', (e) => {
+      c.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
+      last = snapshot();
+      if (pts.size === 1) {
+        const now = Date.now();
+        if (now - lastTap < 300) this.frame();
+        lastTap = now;
+      }
+    });
+
+    c.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const p = pts.get(e.pointerId);
+      p.x = e.clientX; p.y = e.clientY;
+      const now = snapshot();
+      const dx = now.x - last.x, dy = now.y - last.y;
+      if (pts.size >= 2) {
+        if (last.d > 0 && now.d > 0) this.zoom(last.d / now.d);
+        this.pan(dx, dy);
+      } else if (p.button === 2 || p.button === 1 || p.shift) {
+        this.pan(dx, dy);
+      } else {
+        this.theta -= dx * 0.008;
+        this.phi = Math.max(-1.5, Math.min(1.5, this.phi + dy * 0.008));
+        this.requestRender();
+      }
+      last = now;
+    });
+
+    const end = (e) => {
+      pts.delete(e.pointerId);
+      last = pts.size ? snapshot() : null;
+    };
+    c.addEventListener('pointerup', end);
+    c.addEventListener('pointercancel', end);
+    c.addEventListener('contextmenu', (e) => e.preventDefault());
+    c.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.zoom(Math.exp(e.deltaY * 0.0015));
+    }, { passive: false });
+  }
+
+  zoom(f) {
+    this.dist = Math.max(2, Math.min(5000, this.dist * f));
+    this.requestRender();
+  }
+
+  pan(dx, dy) {
+    const k = this.dist * 0.0018;
+    const rx = -Math.sin(this.theta), ry = Math.cos(this.theta);
+    // axe « haut » de l'écran projeté dans la scène
+    const ux = -Math.sin(this.phi) * Math.cos(this.theta), uy = -Math.sin(this.phi) * Math.sin(this.theta), uz = Math.cos(this.phi);
+    this.target[0] += (-dx * rx + dy * ux) * k;
+    this.target[1] += (-dx * ry + dy * uy) * k;
+    this.target[2] += dy * uz * k;
+    this.requestRender();
+  }
+}

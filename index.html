@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1c1e22">
+  <meta name="description" content="Établi 3D : ouvrir, mesurer, redimensionner et exporter des fichiers STL et 3MF sur téléphone, même hors ligne.">
+  <title>Établi 3D</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ ÉCRAN 1 : la bibliothèque (liste des projets) ============ -->
+<section id="library" class="screen">
+  <header class="bar">
+    <div class="brand"><img src="icon-192.png" alt=""><span>Établi <b>3D</b></span></div>
+    <span class="version" id="version"></span>
+  </header>
+
+  <main class="lib-main">
+    <label class="big-btn" for="file-input">
+      <span class="plus">+</span>
+      <span>Ouvrir un fichier<br><small>STL ou 3MF</small></span>
+    </label>
+    <input type="file" id="file-input" hidden>
+
+    <button id="install-btn" class="ghost-btn" hidden>Installer l'appli sur ce téléphone</button>
+
+    <h2>Mes projets</h2>
+    <p id="empty" class="hint">Aucun projet pour l'instant. Ouvre un fichier STL ou 3MF pour commencer : il restera enregistré ici, dans ton téléphone.</p>
+    <ul id="project-list" class="project-list"></ul>
+
+    <details class="settings">
+      <summary>Réglages</summary>
+      <p class="hint">Taille du plateau de ton imprimante, en mm. L'appli te prévient si la pièce dépasse.</p>
+      <div class="plate-inputs">
+        <label>X<input id="plate-x" inputmode="decimal"></label>
+        <label>Y<input id="plate-y" inputmode="decimal"></label>
+        <label>Z<input id="plate-z" inputmode="decimal"></label>
+      </div>
+      <p class="hint small">Par défaut : 256 × 256 × 256 (Elegoo Centauri Carbon).</p>
+    </details>
+  </main>
+</section>
+
+<!-- ============ ÉCRAN 2 : l'atelier (vue 3D + outils) ============ -->
+<section id="editor" class="screen" hidden>
+  <header class="bar">
+    <button id="back-btn" class="icon-btn" aria-label="Retour">‹</button>
+    <input id="project-name" class="name-input" aria-label="Nom du projet">
+  </header>
+
+  <div class="view-wrap">
+    <canvas id="view"></canvas>
+    <div class="overlay-dims" id="overlay-dims"></div>
+    <div class="overlay-warn" id="overlay-warn" hidden>Dépasse du plateau</div>
+    <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue">⤢</button>
+  </div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="dims">Cotes</button>
+    <button class="tab" data-tab="orient">Orienter</button>
+    <button class="tab" data-tab="export">Exporter</button>
+  </nav>
+
+  <div class="panels">
+    <!-- Onglet COTES -->
+    <div class="panel" id="panel-dims">
+      <table class="dims">
+        <thead><tr><th>Axe</th><th>Origine</th><th>Cote (mm)</th><th>%</th></tr></thead>
+        <tbody>
+          <tr data-axis="0"><td><b class="ax x">X</b> Largeur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
+          <tr data-axis="1"><td><b class="ax y">Y</b> Profondeur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
+          <tr data-axis="2"><td><b class="ax z">Z</b> Hauteur</td><td class="orig"></td><td><input class="mm" inputmode="decimal"></td><td><input class="pct" inputmode="decimal"></td></tr>
+        </tbody>
+      </table>
+      <button id="lock-btn" class="toggle on">🔒 Garder les proportions</button>
+      <p class="hint small" id="lock-hint">Cadenas fermé : si tu changes une cote, les autres suivent pour que la pièce ne se déforme pas.</p>
+      <div class="infos" id="infos"></div>
+      <button id="reset-scale" class="ghost-btn">Revenir à la taille d'origine</button>
+    </div>
+
+    <!-- Onglet ORIENTER -->
+    <div class="panel" id="panel-orient" hidden>
+      <p class="hint">Fais tourner la pièce d'un quart de tour. Elle est toujours reposée à plat et centrée sur le plateau automatiquement.</p>
+      <div class="rot-grid">
+        <span><b class="ax x">X</b> bascule avant/arrière</span><button data-rot="0,-1">↶ −90°</button><button data-rot="0,1">↷ +90°</button>
+        <span><b class="ax y">Y</b> bascule gauche/droite</span><button data-rot="1,-1">↶ −90°</button><button data-rot="1,1">↷ +90°</button>
+        <span><b class="ax z">Z</b> pivote sur le plateau</span><button data-rot="2,-1">↶ −90°</button><button data-rot="2,1">↷ +90°</button>
+      </div>
+      <button id="reset-rot" class="ghost-btn">Revenir à l'orientation d'origine</button>
+    </div>
+
+    <!-- Onglet EXPORTER -->
+    <div class="panel" id="panel-export" hidden>
+      <label class="field">Nom du fichier<input id="export-name"></label>
+      <div class="export-btns">
+        <button id="export-stl" class="primary">Exporter en STL</button>
+        <button id="export-3mf" class="primary">Exporter en 3MF</button>
+      </div>
+      <p class="hint small">Le fichier arrive dans le dossier <b>Téléchargements</b> du téléphone. De là, tu peux l'envoyer vers ton PC ou l'ouvrir dans ton trancheur.<br>
+      <b>STL</b> : le plus universel. <b>3MF</b> : plus moderne, garde l'unité (mm), plus fiable dans ElegooSlicer / OrcaSlicer.</p>
+    </div>
+  </div>
+</section>
+
+<div id="busy" class="busy" hidden><div class="spinner"></div><p id="busy-text">Patiente…</p></div>
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

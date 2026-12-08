@@ -1,0 +1,96 @@
+// =====================================================================
+//  storage.js — Enregistrer les projets dans le téléphone
+// ---------------------------------------------------------------------
+//  On utilise IndexedDB : une petite base de données intégrée au
+//  navigateur. Les données restent dans le téléphone (rien n'est envoyé
+//  sur internet) et survivent à la fermeture de l'appli.
+//
+//  Deux « tiroirs » (object stores) :
+//   - projects : nom, dates, réglages, miniature  → léger, pour la liste
+//   - meshes   : la forme d'origine (les triangles) → lourd, chargé à la demande
+// =====================================================================
+
+const DB_NAME = 'etabli';
+const DB_VERSION = 1;
+let dbPromise = null;
+
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('meshes')) db.createObjectStore('meshes', { keyPath: 'id' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbPromise;
+}
+
+// Petite aide : transforme une requête IndexedDB en promesse
+function run(storeNames, mode, fn) {
+  return openDB().then(
+    (db) =>
+      new Promise((resolve, reject) => {
+        const tx = db.transaction(storeNames, mode);
+        const result = fn(tx);
+        tx.oncomplete = () => resolve(result && 'result' in result ? result.result : result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error('Enregistrement annulé (mémoire pleine ?)'));
+      }),
+  );
+}
+
+export function listProjects() {
+  return run(['projects'], 'readonly', (tx) => tx.objectStore('projects').getAll()).then((list) =>
+    list.sort((a, b) => b.updated - a.updated),
+  );
+}
+
+export function getProject(id) {
+  return run(['projects'], 'readonly', (tx) => tx.objectStore('projects').get(id));
+}
+
+export function getMesh(id) {
+  return run(['meshes'], 'readonly', (tx) => tx.objectStore('meshes').get(id)).then((m) =>
+    m ? new Float32Array(m.positions) : null,
+  );
+}
+
+export function createProject(project, positions) {
+  return run(['projects', 'meshes'], 'readwrite', (tx) => {
+    tx.objectStore('projects').put(project);
+    tx.objectStore('meshes').put({ id: project.id, positions: positions.buffer.slice(0) });
+  });
+}
+
+export function saveProject(project) {
+  return run(['projects'], 'readwrite', (tx) => tx.objectStore('projects').put({ ...project, updated: Date.now() }));
+}
+
+export function deleteProject(id) {
+  return run(['projects', 'meshes'], 'readwrite', (tx) => {
+    tx.objectStore('projects').delete(id);
+    tx.objectStore('meshes').delete(id);
+  });
+}
+
+// Réglages simples (taille du plateau…) : localStorage suffit
+export function loadSettings() {
+  const defaults = { plate: [256, 256, 256] }; // Elegoo Centauri Carbon
+  try {
+    return { ...defaults, ...JSON.parse(localStorage.getItem('etabli-settings') || '{}') };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings(s) {
+  try {
+    localStorage.setItem('etabli-settings', JSON.stringify(s));
+  } catch {
+    /* stockage indisponible : on garde les réglages en mémoire seulement */
+  }
+}
