@@ -17,7 +17,7 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields } from './shapes.js';
+import { SHAPES, SCREWS, buildShape, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
 import { evaluate as evalFormula, applyFormulas, varTable, isValidName, usesName, renameInFormula } from './expr.js';
@@ -26,7 +26,7 @@ import { fromPoly, toPoly, intersect } from './csg.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.4.2';
+export const VERSION = '0.5.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -36,6 +36,7 @@ const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 2
 const partColor = (i) => hexToRgb(partHex(i));
 const GHOST_ADD = [0.35, 0.65, 1];
 const GHOST_SUB = [1, 0.3, 0.3];
+const GHOST_INT = [0.75, 0.45, 1];
 
 // --- L'état de l'appli : tout ce qu'elle « sait » à un instant donné ---
 const state = {
@@ -248,7 +249,7 @@ function normalizeObjects(project) {
   for (const o of project.objects) {
     if (!Array.isArray(o.pos) || o.pos.length !== 3) o.pos = [0, 0, 0];
     if (!Array.isArray(o.rot) || o.rot.length !== 3) o.rot = [0, 0, 0];
-    if (o.mode !== 'sub') o.mode = 'add';
+    if (o.mode !== 'sub' && o.mode !== 'int') o.mode = 'add';
     o.p = o.p || {};
     const def = SHAPES[o.type];
     if (def) for (const [k, , v] of def.params) if (!Number.isFinite(o.p[k])) o.p[k] = v;
@@ -285,18 +286,20 @@ async function migrateV1(old) {
 // =====================================================================
 function makeObject(kind, project) {
   const type = kind === 'hole' ? 'cyl' : kind;
+  const through = kind === 'hole' || kind === 'screw'; // trous : traversent la pièce
   const def = SHAPES[type];
   const p = Object.fromEntries(def.params.map(([k, , v]) => [k, v]));
   const label = kind === 'hole' ? 'Trou' : def.label;
   const count = project.objects.filter((o) => o.name.startsWith(label)).length + 1;
   const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', part: 0, p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
   if (def.fields) obj.f = defaultFields(type);
-  if (kind === 'hole') {
+  if (through) {
     obj.mode = 'sub';
     // Un trou traverse toute la pièce par défaut (centré sur sa hauteur)
     const b = state.resultBox;
     const h = b ? b.max[2] - b.min[2] : 0;
-    obj.p = { D: 5, H: h > 0.5 ? round2(h) : 10, Di: 0 };
+    const H = h > 0.5 ? round2(h) : 10;
+    obj.p = kind === 'hole' ? { D: 5, H, Di: 0 } : { ...p, H };
     obj.pos[2] = b && h > 0.5 ? round2((b.min[2] + b.max[2]) / 2) : obj.p.H / 2;
   } else {
     obj.pos[2] = round2(halfHeight(obj, state.meshes)); // posée sur le plateau
@@ -395,15 +398,17 @@ function select(id, goToDims = false) {
 }
 
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
-function shapeOf(obj, cacheId = obj.id) {
+// mir : symétries à appliquer à cette copie, [[axe, position du plan], …]
+function shapeOf(obj, cacheId = obj.id, mir = null) {
   const clip = obj.clip && obj.mode === 'add';
-  let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
+  let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0, mir]);
   // Une forme « rognée » dépend aussi des autres formes : leur état fait partie de la clé
   const others = clip ? state.project.objects.filter((o) => o.mode === 'add' && !o.clip && o.id !== obj.id) : [];
-  if (clip) key += JSON.stringify(others.map((o) => [o.id, o.p, o.f, o.pos, o.rot, o.rep, o.meshId]));
+  if (clip) key += JSON.stringify(others.map((o) => [o.id, o.p, o.f, o.pos, o.rot, o.rep, o.sym, o.meshId]));
   const c = state.cache.get(cacheId);
   if (c && c.key === key) return c;
   let poly = buildShape(obj, state.project.jeu, state.meshes);
+  if (mir) for (const [axis, at] of mir) poly = mirrorPoly(poly, axis, at);
   if (clip && others.length) poly = clipToSurface(poly, others);
   const entry = { key, poly, tris: polyToTris(poly) };
   state.cache.set(cacheId, entry);
@@ -444,38 +449,50 @@ function clipToSurface(poly, others) {
   return out;
 }
 
-// Répétition : une forme peut être recopiée en grille ou en cercle.
-// Renvoie toutes les copies (la forme d'origine est la copie n° 0).
+// Répétition : une forme peut être recopiée en grille ou en cercle,
+// puis en miroir (symétrie). Renvoie toutes les copies (la forme
+// d'origine est la copie n° 0) : { obj, cid, mir }.
 const MAX_COPIES = 200;
 function expand(o) {
   const r = o.rep;
-  if (!r || r.type === 'none') return [{ obj: o, cid: o.id }];
-  const out = [];
-  if (r.type === 'grid') {
-    const nx = Math.max(1, Math.round(r.nx)), ny = Math.max(1, Math.round(r.ny));
-    for (let j = 0; j < ny; j++)
-      for (let i = 0; i < nx; i++) {
-        if (out.length >= MAX_COPIES) break;
-        out.push({ obj: { ...o, pos: [o.pos[0] + i * r.dx, o.pos[1] + j * r.dy, o.pos[2]] }, cid: `${o.id}#${i}-${j}` });
-      }
+  let out = [];
+  if (!r || r.type === 'none') out.push({ obj: o, cid: o.id });
+  else if (r.type === 'grid') {
+    const nx = Math.max(1, Math.round(r.nx)), ny = Math.max(1, Math.round(r.ny)), nz = Math.max(1, Math.round(r.nz || 1));
+    for (let k = 0; k < nz; k++)
+      for (let j = 0; j < ny; j++)
+        for (let i = 0; i < nx; i++) {
+          if (out.length >= MAX_COPIES) break;
+          out.push({ obj: { ...o, pos: [o.pos[0] + i * r.dx, o.pos[1] + j * r.dy, o.pos[2] + k * (r.dz || 0)] }, cid: `${o.id}#${i}-${j}${k ? `-${k}` : ''}` });
+        }
   } else if (r.type === 'circle') {
     const n = Math.max(1, Math.min(MAX_COPIES, Math.round(r.n)));
+    // Angle total : 360° = tour complet (copies régulières) ; moins = un arc,
+    // la première et la dernière copie sont aux deux bouts.
+    const A = Number.isFinite(r.A) ? r.A : 360;
+    const step = Math.abs(A) >= 360 ? 360 / n : n > 1 ? A / (n - 1) : 0;
     // Le centre du cercle est à « rayon » à gauche de la forme d'origine
     const cx = o.pos[0] - r.R, cy = o.pos[1];
     for (let i = 0; i < n; i++) {
-      const a = (i * 360) / n, ar = (a * Math.PI) / 180;
+      const a = i * step, ar = (a * Math.PI) / 180;
       out.push({
         obj: { ...o, pos: [cx + r.R * Math.cos(ar), cy + r.R * Math.sin(ar), o.pos[2]], rot: r.turn === false ? o.rot : [o.rot[0], o.rot[1], o.rot[2] + a] },
         cid: `${o.id}#c${i}`,
       });
     }
   }
-  return out;
+  // Symétrie : chaque plan coché double les copies (forme retournée)
+  const sym = o.sym || {};
+  [['x', 0], ['y', 1], ['z', 2]].forEach(([k, axis]) => {
+    if (!Number.isFinite(sym[k])) return;
+    out = out.concat(out.map((c) => ({ obj: c.obj, cid: `${c.cid}|m${k}`, mir: [...(c.mir || []), [axis, sym[k]]] })));
+  });
+  return out.slice(0, MAX_COPIES * 8);
 }
 
 // Triangles de toutes les copies d'une forme (pour l'aperçu et le toucher)
 function allTris(o) {
-  const list = expand(o).map((c) => shapeOf(c.obj, c.cid).tris);
+  const list = expand(o).map((c) => shapeOf(c.obj, c.cid, c.mir).tris);
   if (list.length === 1) return list[0];
   const out = new Float32Array(list.reduce((s, t) => s + t.length, 0));
   let k = 0;
@@ -484,12 +501,71 @@ function allTris(o) {
 }
 
 function updateGhost() {
-  if (state.measuring) return;
+  state.selBox = null;
+  if (state.measuring) { placeQuickDel(); return; }
   const o = selected();
-  if (!o) return viewer.setGhost(null);
+  if (!o) { viewer.setGhost(null); placeQuickDel(); return; }
   try {
-    viewer.setGhost(allTris(o), o.mode === 'sub' ? GHOST_SUB : GHOST_ADD);
+    // Boîte qui contient toutes les copies : sert à placer la corbeille
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (const c of expand(o)) {
+      const { poly } = shapeOf(c.obj, c.cid, c.mir);
+      for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], poly.min[k]); max[k] = Math.max(max[k], poly.max[k]); }
+    }
+    state.selBox = { min, max };
+    viewer.setGhost(allTris(o), o.mode === 'sub' ? GHOST_SUB : o.mode === 'int' ? GHOST_INT : GHOST_ADD);
   } catch { viewer.setGhost(null); }
+}
+
+// Corbeille rapide : un bouton posé dans la vue 3D, au coin en haut à
+// droite de la forme choisie. Il suit la forme quand on tourne la vue.
+function placeQuickDel() {
+  const btn = $('#quick-del');
+  if (!btn || !viewer) return;
+  const o = selected();
+  const b = state.selBox;
+  if (!o || !b || o.tpl || state.measuring || state.placing) { btn.hidden = true; return; }
+  let x = -Infinity, y = Infinity, seen = 0;
+  for (let i = 0; i < 8; i++) {
+    const s = viewer.toScreen([i & 1 ? b.max[0] : b.min[0], i & 2 ? b.max[1] : b.min[1], i & 4 ? b.max[2] : b.min[2]]);
+    if (!s) continue;
+    seen++;
+    x = Math.max(x, s.x); y = Math.min(y, s.y);
+  }
+  if (!seen) { btn.hidden = true; return; }
+  const c = $('#view'), size = 44, w = c.clientWidth, h = c.clientHeight;
+  // Toujours dans la vue, sans cacher les boutons ⤢ et 📏 en haut à droite
+  const left = Math.max(4, Math.min(w - size - 62, x + 4));
+  const top = Math.max(48, Math.min(h - size - 4, y - size - 4));
+  btn.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+  btn.hidden = false;
+}
+
+function quickDelete() {
+  const o = selected();
+  if (!o || o.tpl) return;
+  removeSelected();
+  toast(`« ${o.name} » supprimée. ↶ pour annuler.`);
+}
+
+// Trou de vis : rappel des cotes utilisées
+function screwHint(o) {
+  const f = { ...defaultFields('screw'), ...(o.f || {}) };
+  const T = SCREWS[f.size] || SCREWS.M3;
+  const d = (v) => `Ø ${fmt(v)}`;
+  const txt = {
+    passage: `Passage ${d(T.pass)} mm.`,
+    taraude: `Avant-trou ${d(T.pilot)} mm : la vis se visse directement dans le plastique (vis autotaraudeuse ou vis métrique serrée).`,
+    insert: `Trou ${d(T.ins)} mm, profondeur conseillée ${fmt(T.insH + 1)} mm : pose l'insert avec la panne du fer à souder.`,
+    fraise: `Passage ${d(T.pass)} mm, fraisure ${d(T.csk)} mm à 90° (profondeur ${fmt((T.csk - T.pass) / 2)} mm).`,
+    lame: `Passage ${d(T.pass)} mm, lamage ${d(T.cb)} mm sur ${fmt(o.p.Hh > 0 ? o.p.Hh : T.cbH)} mm.`,
+    ecrou: `Passage ${d(T.pass)} mm, écrou de ${fmt(T.nut)} mm sur plats, logement de ${fmt(o.p.Hh > 0 ? o.p.Hh : T.nutH)} mm.`,
+  }[f.kind] || '';
+  const head = ['fraise', 'lame', 'ecrou'].includes(f.kind);
+  const flipped = Math.abs(Math.abs(o.rot[0]) - 180) < 0.01;
+  const sec = el('div', { class: 'section' }, el('p', { class: 'hint small', textContent: `${f.size} : ${txt} Le jeu de la pièce s'ajoute à chaque diamètre.${head ? ` La tête est ${flipped ? 'en bas' : 'en haut'} du trou.` : ''}` }));
+  if (head) sec.append(el('button', { class: 'ghost-btn', textContent: flipped ? '↕ Mettre la tête en haut' : '↕ Mettre la tête en bas', onclick: () => change((p) => { const t = find(p, o.id); t.rot[0] = flipped ? 0 : 180; }) }));
+  return sec;
 }
 
 // =====================================================================
@@ -527,9 +603,9 @@ async function compute() {
   let shapes;
   try {
     // On envoie des copies (le worker « reçoit » les données, elles quittent l'appli)
-    shapes = p.objects.flatMap((o) => expand(o).map(({ obj, cid }) => {
-      const { poly } = shapeOf(obj, cid);
-      return { mode: o.mode, part: o.part || 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
+    shapes = p.objects.flatMap((o) => expand(o).map(({ obj, cid, mir }) => {
+      const { poly } = shapeOf(obj, cid, mir);
+      return { mode: o.mode, grp: o.id, part: o.part || 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
     }));
   } catch (e) {
     return toast(e.message, true);
@@ -633,9 +709,14 @@ function describe(o) {
     case 'mesh': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}`;
     case 'text': return `« ${(o.f?.txt || '').replace(/\n/g, ' ')} » · ${fmt(p.S)} mm`;
     case 'plate': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}${p.fw > 0 ? ' · cadre' : ''}${p.wave > 0 ? ' · vagues' : ''}`;
+    case 'prism': { const f = { ...defaultFields('prism'), ...(o.f || {}) }; return `${f.n} côtés · ${fmt(p.S)} ${f.meas === 'corners' ? 'sur angles' : 'sur plats'} × ${fmt(p.H)}${p.Di > 0 ? ` · trou Ø${fmt(p.Di)}` : ''}`; }
+    case 'screw': { const f = { ...defaultFields('screw'), ...(o.f || {}) }; return `${f.size} ${SCREW_KINDS[f.kind] || ''} · prof. ${fmt(p.H)}`; }
     default: return '';
   }
 }
+
+const SCREW_KINDS = { passage: 'passage', fraise: 'fraisé', lame: 'lamé', ecrou: 'écrou', insert: 'insert', taraude: 'taraudé' };
+const MODE_LABEL = { add: 'ajoute', sub: 'creuse', int: 'commun' };
 
 function renderObjList() {
   const ol = $('#obj-list');
@@ -648,10 +729,11 @@ function renderObjList() {
     // Une forme « creuse » placée avant toute forme « ajoute » n'a rien à creuser
     const useless = o.mode === 'sub' && !seenAdd;
     if (o.mode === 'add') seenAdd = true;
+    const copies = (o.rep && o.rep.type !== 'none') || (o.sym && Object.keys(o.sym).length) ? ` · ×${expand(o).length}` : '';
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
       el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' }),
-      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) })),
-      el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : o.mode === 'sub' ? 'creuse' : 'ajoute' }));
+      el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + copies })),
+      el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : MODE_LABEL[o.mode] }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
     if (sel) {
       const move = (d) => (e) => {
@@ -693,7 +775,7 @@ function numRow(label, value, unit, step, onSet, formula = null, onFormula = nul
     el('div', { class: 'num' }, btn('−', -1), input, btn('+', 1)), el('span', { class: 'unit', textContent: unit }));
 }
 
-const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave']); // cotes qui peuvent valoir 0
+const MIN_ZERO = new Set(['r', 'Di', 'D2', 'c', 'cb', 'fw', 'wave', 'Hh']); // cotes qui peuvent valoir 0
 
 // Une cote de dimension est-elle possible ? Renvoie un message d'erreur, ou null.
 // (Sert pour les cotes tapées, celles calculées par formule et les modèles.)
@@ -728,8 +810,10 @@ function renderDims() {
   name.addEventListener('change', () => change((p) => { const v = name.value.trim(); if (v) find(p, o.id).name = v; }));
   const seg = el('div', { class: 'seg' },
     el('button', { class: `add${o.mode === 'add' ? ' on' : ''}`, textContent: '+ Ajouter', onclick: () => change((p) => (find(p, o.id).mode = 'add')) }),
-    el('button', { class: `sub${o.mode === 'sub' ? ' on' : ''}`, textContent: '− Creuser', onclick: () => change((p) => (find(p, o.id).mode = 'sub')) }));
+    el('button', { class: `sub${o.mode === 'sub' ? ' on' : ''}`, textContent: '− Creuser', onclick: () => change((p) => (find(p, o.id).mode = 'sub')) }),
+    el('button', { class: `int${o.mode === 'int' ? ' on' : ''}`, textContent: '∩ Commun', onclick: () => change((p) => (find(p, o.id).mode = 'int')) }));
   form.append(el('div', { class: 'form-head' }, name), seg);
+  if (o.mode === 'int') form.append(el('p', { class: 'hint small', textContent: 'Garder le commun : de la pièce calculée jusqu\'ici, il ne reste que ce qui est aussi dans cette forme (ex. une sphère sur un cube donne un cube aux angles arrondis).' }));
 
   // Couleur (seulement pour les formes qui ajoutent)
   if (o.mode === 'add') form.append(colorRow('Couleur', o.part || 0, (i) => change((p) => (find(p, o.id).part = i))));
@@ -753,10 +837,13 @@ function renderDims() {
     form.append(sec);
   }
 
+  if (o.type === 'screw') form.append(screwHint(o));
+
   // Dimensions
   const dims = el('div', { class: 'section' }, el('h4', { textContent: 'Dimensions' }));
   for (const [k, label] of def.params) {
     if (o.type === 'cyl' && o.p.Di > 0 && (k === 'c' || k === 'cb')) continue; // pas de bords travaillés sur un tube
+    if (o.type === 'screw' && k === 'Hh' && !['lame', 'ecrou'].includes(o.f?.kind)) continue; // seulement lamage et écrou
     dims.append(objRow(o, `p.${k}`, label, 'mm', 1, (v) => setParam(o.id, k, v, `p.${k}`)));
   }
   if (o.type === 'mesh') {
@@ -797,22 +884,43 @@ function renderDims() {
   rep.append(fieldRow('Recopier la forme', 'select', rp.type, [['none', 'Non (une seule)'], ['grid', 'En grille (lignes / colonnes)'], ['circle', 'En cercle']], (v) => change((p) => {
     const t = find(p, o.id);
     if (v === 'none') delete t.rep;
-    else if (v === 'grid') t.rep = { type: 'grid', nx: 3, ny: 1, dx: round2(nominalSize(t)[0] + 5), dy: round2(nominalSize(t)[1] + 5) };
-    else t.rep = { type: 'circle', n: 6, R: 15, turn: true };
+    else if (v === 'grid') t.rep = { type: 'grid', nx: 3, ny: 1, nz: 1, dx: round2(nominalSize(t)[0] + 5), dy: round2(nominalSize(t)[1] + 5), dz: round2(nominalSize(t)[2] + 5) };
+    else t.rep = { type: 'circle', n: 6, R: 15, A: 360, turn: true };
   })));
   const setRep = (k, min) => (v) => { if (!(v >= min)) return toast('Valeur invalide.', true); change((p) => { find(p, o.id).rep[k] = v; }); };
   if (rp.type === 'grid') {
     rep.append(numRow('Nombre en X (colonnes)', rp.nx, '', 1, setRep('nx', 1)), numRow('Écart en X (entraxe)', rp.dx, 'mm', 1, setRep('dx', -5000)),
       numRow('Nombre en Y (lignes)', rp.ny, '', 1, setRep('ny', 1)), numRow('Écart en Y (entraxe)', rp.dy, 'mm', 1, setRep('dy', -5000)),
-      el('p', { class: 'hint small', textContent: 'Entraxe = distance entre les centres de deux copies voisines. Les copies partent de la forme d\'origine vers +X et +Y.' }));
+      numRow('Nombre en Z (étages)', rp.nz || 1, '', 1, setRep('nz', 1)), numRow('Écart en Z (entraxe)', rp.dz ?? round2(nominalSize(o)[2] + 5), 'mm', 1, setRep('dz', -5000)),
+      el('p', { class: 'hint small', textContent: 'Entraxe = distance entre les centres de deux copies voisines. Les copies partent de la forme d\'origine vers +X, +Y et +Z (écart négatif = dans l\'autre sens). Une seule ligne = réseau linéaire.' }));
   } else if (rp.type === 'circle') {
     const cb = el('input', { type: 'checkbox', checked: rp.turn !== false });
     cb.addEventListener('change', () => change((p) => { find(p, o.id).rep.turn = cb.checked; }));
     rep.append(numRow('Nombre de copies', rp.n, '', 1, setRep('n', 1)), numRow('Rayon du cercle', rp.R, 'mm', 1, setRep('R', 0)),
+      numRow('Angle total', Number.isFinite(rp.A) ? rp.A : 360, '°', 15, (v) => { if (!(Math.abs(v) <= 360) || v === 0) return toast('Angle entre −360 et 360°, pas 0.', true); change((p) => { find(p, o.id).rep.A = v; }); }),
+      el('p', { class: 'hint small', textContent: '360° = copies réparties sur tout le tour. Moins de 360° = un arc : la première copie est la forme d\'origine, la dernière est à l\'angle total.' }),
       el('label', { class: 'check' }, cb, el('span', { textContent: 'Tourner chaque copie (comme des rayons)' })),
       el('p', { class: 'hint small', textContent: 'Le centre du cercle est à « rayon » mm à gauche (−X) de la forme d\'origine.' }));
   }
   form.append(rep);
+
+  // Symétrie (miroir) : une copie retournée de l'autre côté d'un plan
+  const sym = o.sym || {};
+  const symSec = el('div', { class: 'section' }, el('h4', { textContent: 'Symétrie (miroir)' }));
+  [['x', 'X', 'gauche ↔ droite'], ['y', 'Y', 'avant ↔ arrière'], ['z', 'Z', 'haut ↔ bas']].forEach(([k, L, help]) => {
+    const on = Number.isFinite(sym[k]);
+    const cb = el('input', { type: 'checkbox', checked: on });
+    cb.addEventListener('change', () => change((p) => {
+      const t = find(p, o.id);
+      t.sym = { ...(t.sym || {}) };
+      if (cb.checked) t.sym[k] = 0; else delete t.sym[k];
+      if (!Object.keys(t.sym).length) delete t.sym;
+    }));
+    symSec.append(el('label', { class: 'check' }, cb, el('span', { textContent: `Miroir par le plan ${L} (${help})` })));
+    if (on) symSec.append(numRow(`Plan à ${L} =`, sym[k], 'mm', 1, (v) => change((p) => { find(p, o.id).sym[k] = v; })));
+  });
+  symSec.append(el('p', { class: 'hint small', textContent: 'La copie retournée suit la forme d\'origine : déplace ou modifie l\'original, le miroir suit. Le plan 0 passe par le centre du plateau. Plusieurs plans cochés = 4 ou 8 copies.' }));
+  form.append(symSec);
 
   // Actions
   form.append(el('button', { class: 'ghost-btn', textContent: '📍 Placer en touchant la pièce', onclick: () => startPlacing(o.id) }));
@@ -1210,6 +1318,7 @@ function dragEnd(cancel = false) {
 function startPlacing(id) {
   if (state.measuring) setMeasuring(false);
   state.placing = id;
+  placeQuickDel();
   toast('Touche l\'endroit de la pièce où placer la forme.', false, 5000);
 }
 
@@ -1220,6 +1329,7 @@ function startPlacing(id) {
 function placeAt(x, y) {
   const id = state.placing;
   state.placing = null;
+  placeQuickDel();
   const tris = state.result;
   const { origin, dir } = viewer.pickRay(x, y);
   const { t, i } = rayPick(origin, dir, tris);
@@ -1460,6 +1570,7 @@ function bindUI() {
   $('#measure-btn').addEventListener('click', () => setMeasuring(!state.measuring));
   $('#measure-close').addEventListener('click', () => setMeasuring(false));
   $('#plug-btn').addEventListener('click', plugHole);
+  $('#quick-del').addEventListener('click', quickDelete);
   $('#fill-btn').addEventListener('click', fillHere);
 
   // Poignée pour régler la taille de la vue 3D / du panneau de commandes
@@ -1535,6 +1646,7 @@ async function start() {
     viewer.onDragStart = dragStart;
     viewer.onDragMove = dragMove;
     viewer.onDragEnd = dragEnd;
+    viewer.onRender = placeQuickDel;
   } catch (e) {
     toast(e.message, true, 10000);
   }
@@ -1561,4 +1673,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { get viewer() { return viewer; }, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
