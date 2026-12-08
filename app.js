@@ -17,11 +17,11 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { SHAPES, buildShape, polyToTris, nominalSize } from './shapes.js';
+import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight } from './shapes.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -128,7 +128,7 @@ async function meshObject(name, positions) {
   return {
     id: uid(), type: 'mesh', name, mode: 'add', meshId,
     p: { L: round2(info.size[0]), l: round2(info.size[1]), H: round2(info.size[2]) },
-    pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true,
+    pos: [0, 0, round2(info.size[2] / 2)], rot: [0, 0, 0], useJeu: true, // posé sur le plateau
   };
 }
 
@@ -172,7 +172,7 @@ async function renderList() {
 
 function blankProject(name) {
   const now = Date.now();
-  return { id: uid(), version: 2, name, created: now, updated: now, jeu: 0.2, objects: [] };
+  return { id: uid(), version: 3, name, created: now, updated: now, jeu: 0.2, objects: [] };
 }
 
 async function newProject() {
@@ -215,12 +215,22 @@ async function openFromList(id) {
         registerMesh(o.meshId, tris);
       }
     }
+    if (project.version === 2) migrateV2(project);
     openEditor(project, null);
   } catch (e) {
     toast(e.message, true);
   } finally {
     busy();
   }
+}
+
+// v0.2.0 / v0.2.1 : Z désignait le DESSOUS de la forme ; depuis la v0.2.2,
+// c'est son CENTRE. On convertit sans rien déplacer.
+function migrateV2(project) {
+  for (const o of project.objects) {
+    try { o.pos[2] = round2(o.pos[2] + halfHeight(o, state.meshes)); } catch { /* forme invalide */ }
+  }
+  project.version = 3;
 }
 
 // Les projets de la v0.1 (un fichier + rotation + échelle) deviennent
@@ -232,8 +242,8 @@ async function migrateV1(old) {
   await db.putMesh(old.id, rotated);
   const size = bounds(rotated).size.map((v, i) => round2(v * (old.scale ? old.scale[i] : 1)));
   const project = {
-    id: old.id, version: 2, name: old.name, created: old.created, updated: old.updated, thumb: old.thumb, jeu: 0.2,
-    objects: [{ id: uid(), type: 'mesh', name: old.name, mode: 'add', meshId: old.id, p: { L: size[0], l: size[1], H: size[2] }, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true }],
+    id: old.id, version: 3, name: old.name, created: old.created, updated: old.updated, thumb: old.thumb, jeu: 0.2,
+    objects: [{ id: uid(), type: 'mesh', name: old.name, mode: 'add', meshId: old.id, p: { L: size[0], l: size[1], H: size[2] }, pos: [0, 0, round2(size[2] / 2)], rot: [0, 0, 0], useJeu: true }],
   };
   await db.saveProject(project);
   return project;
@@ -251,9 +261,13 @@ function makeObject(kind, project) {
   const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
   if (kind === 'hole') {
     obj.mode = 'sub';
-    // Un trou traverse toute la pièce par défaut
-    const h = state.resultBox ? state.resultBox.max[2] : 0;
+    // Un trou traverse toute la pièce par défaut (centré sur sa hauteur)
+    const b = state.resultBox;
+    const h = b ? b.max[2] - b.min[2] : 0;
     obj.p = { D: 5, H: h > 0.5 ? round2(h) : 10, Di: 0 };
+    obj.pos[2] = b && h > 0.5 ? round2((b.min[2] + b.max[2]) / 2) : obj.p.H / 2;
+  } else {
+    obj.pos[2] = round2(halfHeight(obj, state.meshes)); // posée sur le plateau
   }
   return obj;
 }
@@ -461,12 +475,17 @@ function renderObjList() {
   ol.replaceChildren();
   const objs = state.project.objects;
   if (!objs.length) ol.append(el('p', { class: 'hint', textContent: 'Aucune forme. Choisis-en une dans la mallette ci-dessus.' }));
+  let seenAdd = false;
   objs.forEach((o, i) => {
     const sel = o.id === state.selected;
+    // Une forme « creuse » placée avant toute forme « ajoute » n'a rien à creuser
+    const useless = o.mode === 'sub' && !seenAdd;
+    if (o.mode === 'add') seenAdd = true;
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
       el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon }),
       el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) })),
-      el('span', { class: 'badge', textContent: o.mode === 'sub' ? 'creuse' : 'ajoute' }));
+      el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : o.mode === 'sub' ? 'creuse' : 'ajoute' }));
+    if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
     if (sel) {
       const move = (d) => (e) => {
         e.stopPropagation();
@@ -534,10 +553,13 @@ function renderDims() {
 
   // Position
   const pos = el('div', { class: 'section' }, el('h4', { textContent: 'Position' }));
-  const posLabels = ['X (centre)', 'Y (centre)', 'Z (dessous)'];
+  const posLabels = ['X (centre)', 'Y (centre)', 'Z (centre)'];
   posLabels.forEach((lab, i) => pos.append(numRow(lab, o.pos[i], 'mm', 1, (v) => change((p) => { find(p, o.id).pos[i] = v; }))));
+  let hh = 0;
+  try { hh = halfHeight(o, state.meshes); } catch { /* forme invalide */ }
+  pos.append(el('p', { class: 'hint small', textContent: `Dessous de la forme à Z = ${fmt(o.pos[2] - hh)} mm · dessus à Z = ${fmt(o.pos[2] + hh)} mm` }));
   pos.append(el('div', { class: 'btn-row' },
-    el('button', { textContent: 'Poser sur le plateau', onclick: () => change((p) => { find(p, o.id).pos[2] = 0; }) }),
+    el('button', { textContent: 'Poser sur le plateau', onclick: () => change((p) => { find(p, o.id).pos[2] = round2(hh); }) }),
     el('button', { textContent: 'Centrer en X / Y', onclick: () => change((p) => { const t = find(p, o.id); t.pos[0] = 0; t.pos[1] = 0; }) })));
   form.append(pos);
 
@@ -695,13 +717,11 @@ function plugHole() {
   const D = round2(h.D + PLUG_EXTRA), H = round2(h.depth);
   const a = h.axis;
   const mid = [0, 1, 2].map((k) => h.base[k] + a[k] * (h.depth / 2));
-  // Demi-hauteur du cylindre une fois tourné (pour trouver son « dessous »)
-  const halfZ = (Math.abs(a[2]) * H) / 2 + (Math.sqrt(Math.max(0, 1 - a[2] * a[2])) * D) / 2;
   const p = state.project;
   const count = p.objects.filter((o) => o.name.startsWith('Bouchon')).length + 1;
   const obj = {
     id: uid(), type: 'cyl', name: `Bouchon ${count}`, mode: 'add', p: { D, H, Di: 0 },
-    pos: [round2(mid[0]), round2(mid[1]), round2(mid[2] - halfZ)], rot: rotationForAxis(a), useJeu: true,
+    pos: [round2(mid[0]), round2(mid[1]), round2(mid[2])], rot: rotationForAxis(a), useJeu: true,
   };
   setMeasuring(false);
   change((pr) => pr.objects.push(obj));

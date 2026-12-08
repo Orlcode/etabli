@@ -192,3 +192,5 @@ h3 small { font-weight: 400; }
 .measure-actions { display: flex; gap: 8px; margin-top: 8px; }
 .primary.small { min-height: 42px; padding: 0 14px; flex: 1; }
 .ghost-small { min-height: 42px; padding: 0 14px; border-radius: var(--radius); border: 1px solid var(--line); background: transparent; }
+
+.obj .badge.warn { background: #4a3a10; color: #ffd54a; }

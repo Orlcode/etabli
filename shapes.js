@@ -6,8 +6,11 @@
 //      pos: [x, y, z], rot: [rx, ry, rz] }
 //
 //  - p    : les cotes propres à la forme (longueur, diamètre…)
-//  - pos  : X et Y = centre de la forme ; Z = hauteur de son DESSOUS.
-//           Donc Z = 0 veut dire « posée sur le plateau ».
+//  - pos  : position du CENTRE de la forme (X, Y, Z).
+//           Deux formes avec la même position sont donc toujours
+//           centrées l'une sur l'autre (pratique pour boucher un trou).
+//           Le bouton « Poser sur le plateau » calcule le Z qui met le
+//           dessous de la forme à 0.
 //  - rot  : rotations en degrés autour de X, puis Y, puis Z.
 //  - mode : 'add' = ajoute de la matière, 'sub' = creuse.
 //
@@ -239,10 +242,10 @@ export function buildShape(obj, jeu, meshes) {
     for (let k = 0; k < 3; k++) { if (a[i + k] < min[k]) min[k] = a[i + k]; if (a[i + k] > max[k]) max[k] = a[i + k]; }
   }
 
-  // 2) Mise en place : centre en X/Y, dessous à la hauteur Z
+  // 2) Mise en place : le centre de la forme va à la position demandée
+  // (le jeu fait grossir la forme autour de son centre : elle reste centrée)
   const [px, py, pz] = obj.pos || [0, 0, 0];
-  const dz = obj.mode === 'sub' ? SUB_EPS / 2 : 0;
-  const tx = px - (min[0] + max[0]) / 2, ty = py - (min[1] + max[1]) / 2, tz = pz - min[2] - dz;
+  const tx = px - (min[0] + max[0]) / 2, ty = py - (min[1] + max[1]) / 2, tz = pz - (min[2] + max[2]) / 2;
   for (let i = 0; i < a.length; i += 3) { a[i] += tx; a[i + 1] += ty; a[i + 2] += tz; }
   poly.min = [min[0] + tx, min[1] + ty, min[2] + tz];
   poly.max = [max[0] + tx, max[1] + ty, max[2] + tz];
@@ -276,4 +279,11 @@ export function nominalSize(obj) {
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
     default: return [0, 0, 0];
   }
+}
+
+// Demi-hauteur d'une forme une fois tournée (sans le jeu) : sert à la
+// poser sur le plateau (Z du centre = demi-hauteur).
+export function halfHeight(obj, meshes) {
+  const p = buildShape({ ...obj, mode: 'add', pos: [0, 0, 0] }, 0, meshes);
+  return (p.max[2] - p.min[2]) / 2;
 }

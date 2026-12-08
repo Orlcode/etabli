@@ -6,11 +6,11 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.2.1)
+## Fonctions (v0.2.2)
 
 **La mallette** : Pavé (avec arrondi des angles), Cylindre / Tube, Trou, Cône, Sphère, et Fichier (un STL/3MF comme forme).
 - Chaque forme **ajoute** de la matière ou la **creuse**. Les formes sont calculées dans l'ordre de la liste.
-- **Tableau des cotes** de la forme choisie : dimensions, position (X/Y = centre, Z = dessous), rotation en degrés, boutons − / +.
+- **Tableau des cotes** de la forme choisie : dimensions, position du centre de la forme (X, Y, Z), rotation en degrés, boutons − / +.
 - **Jeu de la pièce** : ajouté automatiquement au diamètre / à la largeur des formes qui creusent.
 - Toucher une forme dans la vue 3D la sélectionne (elle apparaît en transparence : bleu = ajoute, rouge = creuse).
 - Annuler / Rétablir, dupliquer, monter / descendre dans la liste.

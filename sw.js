@@ -10,7 +10,7 @@
 //  version et effacera l'ancienne copie.
 // =====================================================================
 
-const VERSION = 'etabli-v0.2.1';
+const VERSION = 'etabli-v0.2.2';
 const FILES = [
   './',
   './index.html',
@@ -35,7 +35,14 @@ const FILES = [
 
 // Installation : on met tous les fichiers en cache
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // « cache: 'reload' » : on force le téléchargement depuis le site, sans
+  // réutiliser une vieille copie gardée par le navigateur. Sans ça, on
+  // pouvait se retrouver avec le nouveau code et l'ancienne apparence.
+  event.waitUntil(
+    caches.open(VERSION)
+      .then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 // Activation : on supprime les anciennes versions du cache
