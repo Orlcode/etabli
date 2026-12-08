@@ -29,7 +29,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.8.1';
+export const VERSION = '0.8.2';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];

@@ -19,6 +19,7 @@
 
 import { fromPoly, toPoly, union, subtract, intersect } from './csg.js';
 import { polyToTris } from './shapes.js';
+import { healTJunctions } from './repair.js';
 
 const overlap = (a, b) =>
   a.min[0] <= b.max[0] && b.min[0] <= a.max[0] &&
@@ -26,7 +27,7 @@ const overlap = (a, b) =>
   a.min[2] <= b.max[2] && b.min[2] <= a.max[2];
 
 // shapes : [{ mode, pos, sizes, min, max }] → triangles de la pièce
-export function evaluate(shapes) {
+export function evaluate(shapes, heal = true) {
   let result = null; // liste de polygones
   let box = null; // carton du résultat
   for (let i = 0; i < shapes.length; i++) {
@@ -56,7 +57,9 @@ export function evaluate(shapes) {
       result = subtract(result, fromPoly(s));
     }
   }
-  return result ? polyToTris(toPoly(result)) : new Float32Array(0);
+  if (!result) return new Float32Array(0);
+  const tris = polyToTris(toPoly(result));
+  return heal ? healTJunctions(tris) : tris; // sans jonctions en T : étanche pour les slicers
 }
 
 // Calcul par « partie » (une partie = une couleur d'impression).

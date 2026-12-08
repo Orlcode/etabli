@@ -6,7 +6,7 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.8.1)
+## Fonctions (v0.8.2)
 
 - **Aide intégrée** : touche le petit « ? » à côté d'une forme ou d'un réglage pour lire une explication simple avec un exemple.
 

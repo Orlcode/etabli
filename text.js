@@ -143,7 +143,10 @@ export function textShapes(text, fontKey = 'classique', size = 10, bold = false)
       cur = next;
     }
     if (loop.length >= 3) {
-      const s = simplify(loop, 0.3 / k);
+      let s = simplify(loop, 0.3 / k);
+      // points à moins de 0,02 mm l'un de l'autre : on n'en garde qu'un (sinon des
+      // côtés microscopiques laissent des fentes dans le maillage, vues par les slicers)
+      s = s.filter((p, i) => { const q = s[(i + s.length - 1) % s.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.02; });
       if (s.length >= 3 && Math.abs(area(s)) > 0.02) loops.push(s); // on oublie les poussières
     }
   }
