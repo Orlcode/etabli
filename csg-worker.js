@@ -7,13 +7,19 @@
 //  Le calcul lui-même est dans csg-eval.js.
 // =====================================================================
 
-import { evaluate } from './csg-eval.js';
+import { evaluate, evaluateParts } from './csg-eval.js';
 
 self.onmessage = (e) => {
-  const { id, shapes } = e.data;
+  const { id, shapes, kind } = e.data;
   try {
-    const tris = evaluate(shapes);
-    self.postMessage({ id, tris }, [tris.buffer]);
+    if (kind === 'union') {
+      // Tout fusionné en un seul bloc (pour l'export STL)
+      const tris = evaluate(shapes);
+      self.postMessage({ id, tris }, [tris.buffer]);
+    } else {
+      const parts = evaluateParts(shapes);
+      self.postMessage({ id, parts }, parts.map((p) => p.tris.buffer));
+    }
   } catch (err) {
     self.postMessage({ id, error: err.message || String(err) });
   }

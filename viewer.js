@@ -97,8 +97,7 @@ export class Viewer {
     this.gl = gl;
     this.meshProg = compile(gl, MESH_VS, MESH_FS);
     this.lineProg = compile(gl, LINE_VS, LINE_FS);
-    this.posBuf = gl.createBuffer();
-    this.norBuf = gl.createBuffer();
+    this.meshes = []; // une entrée par couleur : { posBuf, norBuf, count, color }
     this.gridBuf = gl.createBuffer();
     this.minorBuf = gl.createBuffer();
     this.plateBuf = gl.createBuffer();
@@ -107,7 +106,6 @@ export class Viewer {
     this.ghostCount = 0;
     this.ghostColor = [0.3, 0.6, 1];
     this.onTap = null; // fonction appelée quand on touche la vue (sélection)
-    this.count = 0;
     this.color = [0.95, 0.55, 0.2];
     this.bbox = { min: [-10, -10, 0], max: [10, 10, 20], size: [20, 20, 20] };
 
@@ -146,19 +144,27 @@ export class Viewer {
   }
 
   // Envoie une forme à la puce graphique
+  // list = [{ tris, color }] (une entrée par couleur d'impression)
   // b = boîte englobante de la pièce {min, max, size} (pour cadrer la vue)
-  setMesh(pos, b) {
+  setMeshes(list, b) {
     const gl = this.gl;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.norBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, faceNormals(pos), gl.STATIC_DRAW);
-    this.count = pos.length / 3;
-    if (b && pos.length) this.bbox = b;
+    for (const m of this.meshes) { gl.deleteBuffer(m.posBuf); gl.deleteBuffer(m.norBuf); }
+    this.meshes = list.filter((m) => m.tris.length).map(({ tris, color }) => {
+      const posBuf = gl.createBuffer(), norBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, tris, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, norBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, faceNormals(tris), gl.STATIC_DRAW);
+      return { posBuf, norBuf, count: tris.length / 3, color };
+    });
+    if (b && this.meshes.length) this.bbox = b;
     this.requestRender();
   }
 
-  setColor(rgb) { this.color = rgb; this.requestRender(); }
+  setMesh(pos, b) { this.setMeshes([{ tris: pos, color: this.color }], b); }
+
+  // Couleur forcée (ex. rouge si la pièce dépasse du plateau), ou null
+  setTint(rgb) { this.tint = rgb; this.requestRender(); }
 
   // « Fantôme » : la forme sélectionnée, dessinée en transparence par-dessus
   // la pièce (on la voit même si elle est cachée à l'intérieur, ex. un trou)
@@ -257,24 +263,24 @@ export class Viewer {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
 
-    // 2) La pièce
-    if (this.count) {
-      gl.useProgram(this.meshProg);
-      const ap = gl.getAttribLocation(this.meshProg, 'aPos');
-      const an = gl.getAttribLocation(this.meshProg, 'aNor');
-      gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
-      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.color);
-      // La lumière principale vient de la caméra, un peu au-dessus
-      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uLight'), [eye[0] - this.target[0], eye[1] - this.target[1], eye[2] - this.target[2] + this.dist * 0.5]);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.posBuf);
+    // 2) La pièce (une passe par couleur)
+    gl.useProgram(this.meshProg);
+    const ap = gl.getAttribLocation(this.meshProg, 'aPos');
+    const an = gl.getAttribLocation(this.meshProg, 'aNor');
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.meshProg, 'uMVP'), false, mvp);
+    // La lumière principale vient de la caméra, un peu au-dessus
+    gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uLight'), [eye[0] - this.target[0], eye[1] - this.target[1], eye[2] - this.target[2] + this.dist * 0.5]);
+    for (const m of this.meshes) {
+      gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), this.tint || m.color);
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.posBuf);
       gl.enableVertexAttribArray(ap);
       gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.norBuf);
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.norBuf);
       gl.enableVertexAttribArray(an);
       gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
-      gl.drawArrays(gl.TRIANGLES, 0, this.count);
-      gl.disableVertexAttribArray(an);
+      gl.drawArrays(gl.TRIANGLES, 0, m.count);
     }
+    gl.disableVertexAttribArray(an);
 
     // 3) Le fantôme de la forme sélectionnée
     if (this.ghostCount) {

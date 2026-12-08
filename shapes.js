@@ -1,3 +1,6 @@
+import { extrudeShapes } from './polygon.js';
+import { textShapes } from './text.js';
+
 // =====================================================================
 //  shapes.js — La mallette : fabrication des formes de base
 // ---------------------------------------------------------------------
@@ -43,7 +46,23 @@ export const SHAPES = {
     label: 'Fichier', icon: '⬢',
     params: [['L', 'Longueur (X)', 0], ['l', 'Largeur (Y)', 0], ['H', 'Hauteur (Z)', 0]],
   },
+  text: {
+    label: 'Texte', icon: 'A',
+    params: [['S', 'Hauteur des lettres', 10], ['H', 'Épaisseur (relief)', 2]],
+    // Réglages qui ne sont pas des nombres
+    fields: [['txt', 'Texte', 'text', 'Texte'], ['font', 'Police', 'font', 'classique'], ['bold', 'Gras', 'bool', false]],
+  },
+  plate: {
+    label: 'Plaque', icon: '▭',
+    params: [['L', 'Longueur (X)', 120], ['l', 'Largeur (Y)', 40], ['H', 'Épaisseur', 2], ['r', 'Arrondi des angles', 6], ['fw', 'Largeur du cadre (0 = pleine)', 0], ['wave', 'Taille des vagues (0 = lisse)', 0]],
+    fields: [['shape', 'Forme', 'select', 'rect', [['rect', 'Rectangle arrondi'], ['oval', 'Ovale']]]],
+  },
 };
+
+// Valeurs par défaut des réglages non numériques
+export function defaultFields(type) {
+  return Object.fromEntries((SHAPES[type].fields || []).map(([k, , , v]) => [k, v]));
+}
 
 // Petit dépassement des formes « creuser » (en mm) : évite qu'un trou de
 // même hauteur que la pièce laisse une peau infiniment fine en haut/bas.
@@ -57,7 +76,7 @@ export function segments(d) {
 }
 
 // --- Assemblage des polygones ----------------------------------------
-class Builder {
+export class Builder {
   constructor() { this.c = []; this.s = []; }
   add(pts) {
     if (pts.length < 3) return;
@@ -184,6 +203,68 @@ function makeMesh({ L, l, H }, base) {
   return { pos, sizes: new Uint32Array(src.length / 9).fill(3) };
 }
 
+// Texte en relief (les contours viennent de text.js)
+function makeText(p, f) {
+  const b = new Builder();
+  const { shapes } = textShapes(f.txt, f.font, p.S, f.bold);
+  if (!shapes.length) throw new Error('Texte vide.');
+  extrudeShapes(b, shapes, -p.H / 2, p.H / 2);
+  return b.done();
+}
+
+// --- Plaques (pleines ou en cadre, lisses ou festonnées) ---------------
+// Contour de base, finement découpé (sens anti-horaire)
+function baseOutline(shape, L, l, r) {
+  if (shape === 'oval') {
+    const n = Math.max(48, segments(Math.max(L, l)) * 2);
+    return Array.from({ length: n }, (_, i) => { const a = (i / n) * Math.PI * 2; return [(L / 2) * Math.cos(a), (l / 2) * Math.sin(a)]; });
+  }
+  return roundedRect(L, l, Math.max(r, 0));
+}
+
+// Re-découpe un contour en petits pas réguliers (pour les vagues)
+function resample(loop, step) {
+  const out = [];
+  for (let i = 0; i < loop.length; i++) {
+    const [ax, ay] = loop[i], [bx, by] = loop[(i + 1) % loop.length];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / step));
+    for (let k = 0; k < n; k++) out.push([ax + ((bx - ax) * k) / n, ay + ((by - ay) * k) / n]);
+  }
+  return out;
+}
+
+// Bord festonné : des bosses régulières vers l'extérieur
+function scallop(loop, wave) {
+  const pts = resample(loop, Math.min(0.25, wave / 16));
+  const n = pts.length;
+  const len = [0];
+  for (let i = 1; i <= n; i++) len.push(len[i - 1] + Math.hypot(pts[i % n][0] - pts[i - 1][0], pts[i % n][1] - pts[i - 1][1]));
+  const P = len[n];
+  const count = Math.max(4, Math.round(P / wave));
+  const lambda = P / count, amp = wave * 0.35;
+  return pts.map((p, i) => {
+    const a = pts[(i + n - 1) % n], b = pts[(i + 1) % n];
+    let nx = b[1] - a[1], ny = -(b[0] - a[0]);
+    const l = Math.hypot(nx, ny) || 1;
+    const off = amp * Math.abs(Math.sin((Math.PI * len[i]) / lambda));
+    return [p[0] + (nx / l) * off, p[1] + (ny / l) * off];
+  });
+}
+
+function makePlate(p, f) {
+  const shape = f.shape || 'rect';
+  const base = baseOutline(shape, p.L, p.l, p.r);
+  const outer = p.wave > 0 ? scallop(base, p.wave) : base;
+  const holes = [];
+  if (p.fw > 0 && p.fw * 2 < Math.min(p.L, p.l) - 0.2) {
+    const inner = baseOutline(shape, p.L - 2 * p.fw, p.l - 2 * p.fw, Math.max(p.r - p.fw, 0.3));
+    holes.push(inner.slice().reverse());
+  }
+  const b = new Builder();
+  extrudeShapes(b, [{ outer, holes }], -p.H / 2, p.H / 2);
+  return b.done();
+}
+
 // --- Rotation et mise en place ----------------------------------------
 export function rotMatrix([rx, ry, rz]) {
   const d = Math.PI / 180;
@@ -221,6 +302,8 @@ export function buildShape(obj, jeu, meshes) {
     case 'cyl': poly = makeCyl(p); break;
     case 'cone': poly = makeCone(p); break;
     case 'sphere': poly = makeSphere(p); break;
+    case 'text': poly = makeText(p, obj.f || defaultFields('text')); break;
+    case 'plate': poly = makePlate(p, obj.f || defaultFields('plate')); break;
     case 'mesh': {
       const base = meshes.get(obj.meshId);
       if (!base) throw new Error('Fichier de la forme introuvable.');
@@ -274,7 +357,8 @@ export function polyToTris(poly) {
 export function nominalSize(obj) {
   const p = obj.p;
   switch (obj.type) {
-    case 'box': case 'mesh': return [p.L, p.l, p.H];
+    case 'box': case 'mesh': case 'plate': return [p.L, p.l, p.H];
+    case 'text': { const t = textShapes(obj.f.txt, obj.f.font, p.S, obj.f.bold); return [t.width, t.height, p.H]; }
     case 'cyl': case 'sphere': return [p.D, p.D, obj.type === 'sphere' ? p.D : p.H];
     case 'cone': { const d = Math.max(p.D1, p.D2); return [d, d, p.H]; }
     default: return [0, 0, 0];

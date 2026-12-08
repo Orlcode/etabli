@@ -6,9 +6,17 @@ Lien : https://orlcode.github.io/etabli/
 
 > PWA = « Progressive Web App » : une page web qui s'installe comme une vraie appli, avec son icône, sans passer par le Play Store.
 
-## Fonctions (v0.2.2)
+## Fonctions (v0.3.0)
 
-**La mallette** : Pavé (avec arrondi des angles), Cylindre / Tube, Trou, Cône, Sphère, et Fichier (un STL/3MF comme forme).
+**Modèles prêts à remplir** (onglet « Modèle ») :
+- **Plaque prénom** : texte en relief (polices du téléphone), forme festonnée / rectangle / ovale, cadre, trous de fixation, 3 couleurs (cadre, fond, lettres).
+- **Support à outils** : rangée de trous à diamètre croissant, diamètres gravés.
+- « Détacher le modèle » rend chaque forme modifiable à la main.
+
+**Couleurs** : chaque forme qui ajoute a une couleur. Export 3MF = une pièce par couleur (multicolore dans ElegooSlicer / OrcaSlicer) ; export STL = un seul bloc.
+
+
+**La mallette** : Pavé (avec arrondi des angles), Cylindre / Tube, Trou, Cône, Sphère, Texte (relief ou gravure), et Fichier (un STL/3MF comme forme).
 - Chaque forme **ajoute** de la matière ou la **creuse**. Les formes sont calculées dans l'ordre de la liste.
 - **Tableau des cotes** de la forme choisie : dimensions, position du centre de la forme (X, Y, Z), rotation en degrés, boutons − / +.
 - **Jeu de la pièce** : ajouté automatiquement au diamètre / à la largeur des formes qui creusent.
@@ -30,6 +38,9 @@ Lien : https://orlcode.github.io/etabli/
 | `csg-worker.js` | Fait le calcul en arrière-plan (l'écran reste fluide) |
 | `viewer.js` | La vue 3D (WebGL) et la sélection au doigt |
 | `geometry.js` | Petits calculs : taille, volume, rayon |
+| `text.js` | Transforme un texte en volume (contours de la police) |
+| `polygon.js` | Formes plates : trous, triangulation, extrusion |
+| `templates.js` | Les modèles (plaque prénom, support à outils) |
 | `measure.js` | Outil Mesurer : reconnaît un trou, son axe et son diamètre |
 | `stl.js`, `threemf.js`, `zip.js` | Lire / écrire les fichiers |
 | `storage.js` | Enregistrer les projets dans le téléphone (IndexedDB) |
@@ -45,5 +56,4 @@ Aucune bibliothèque extérieure : tout le code est ici, lisible et commenté.
 
 ## Feuille de route
 
-- **v0.3** : modèles personnalisables (plaque prénom avec texte en relief, support d'outils)
-- **v0.4** : chanfreins / congés, réseau de trous, cotes nommées réutilisables
+- **v0.4** : chanfreins / congés, réseau de trous, cotes nommées réutilisables, autres modèles

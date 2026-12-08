@@ -27,6 +27,12 @@
     </div>
     <input type="file" id="file-input" hidden>
 
+    <h2>Modèles prêts à remplir</h2>
+    <div class="templates">
+      <button data-template="plaque"><span>🏷</span><b>Plaque prénom</b><small>Texte en relief, cadre festonné, 1 ou 3 couleurs</small></button>
+      <button data-template="support"><span>🔧</span><b>Support à outils</b><small>Rangée de trous, diamètres gravés</small></button>
+    </div>
+
     <button id="install-btn" class="ghost-btn" hidden>Installer l'appli sur ce téléphone</button>
 
     <h2>Mes projets</h2>
@@ -72,12 +78,16 @@
   </div>
 
   <nav class="tabs">
+    <button class="tab" data-tab="model" id="tab-model" hidden>Modèle</button>
     <button class="tab active" data-tab="tools">Mallette</button>
     <button class="tab" data-tab="dims">Cotes</button>
     <button class="tab" data-tab="export">Exporter</button>
   </nav>
 
   <div class="panels">
+    <!-- Onglet MODÈLE (seulement pour les projets faits depuis un modèle) -->
+    <div class="panel" id="panel-model" hidden><div id="model-form"></div></div>
+
     <!-- Onglet MALLETTE -->
     <div class="panel" id="panel-tools">
       <div class="toolbox">
@@ -86,6 +96,7 @@
         <button data-add="hole" class="sub"><span>⊙</span>Trou</button>
         <button data-add="cone"><span>△</span>Cône</button>
         <button data-add="sphere"><span>●</span>Sphère</button>
+        <button data-add="text"><span>A</span>Texte</button>
         <label for="file-add"><span>⬢</span>Fichier</label>
       </div>
       <input type="file" id="file-add" hidden>
@@ -119,8 +130,9 @@
         <button id="export-stl" class="primary">Exporter en STL</button>
         <button id="export-3mf" class="primary">Exporter en 3MF</button>
       </div>
-      <p class="hint small">Le fichier arrive dans le dossier <b>Téléchargements</b> du téléphone. De là, tu peux l'envoyer vers ton PC ou l'ouvrir dans ton trancheur.<br>
-      <b>STL</b> : le plus universel. <b>3MF</b> : plus moderne, garde l'unité (mm), plus fiable dans ElegooSlicer / OrcaSlicer.</p>
+      <p class="hint small">Le fichier arrive dans le dossier <b>Téléchargements</b> du téléphone. De là, tu peux l'envoyer vers ton PC ou l'ouvrir dans ton trancheur.</p>
+      <p class="hint small"><b>STL</b> : toute la pièce fusionnée en <b>un seul bloc</b>, pour une impression d'une seule couleur (ou avec changement de filament à une hauteur donnée).</p>
+      <p class="hint small"><b>3MF</b> : <b>une pièce par couleur</b>, assemblées. Dans ElegooSlicer / OrcaSlicer, choisis le filament de chaque pièce pour imprimer en multicolore. Garde aussi l'unité (mm).</p>
     </div>
   </div>
 </section>

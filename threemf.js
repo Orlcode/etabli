@@ -161,8 +161,8 @@ const fmt = (v) => {
   return Object.is(r, -0) ? '0' : String(r);
 };
 
-export function write3MF(pos, name = 'Objet') {
-  // Le 3MF ne répète pas les sommets partagés : on les dédoublonne.
+// Transforme une liste de triangles en <mesh> 3MF (sommets dédoublonnés)
+function meshXml(pos) {
   const index = new Map();
   const verts = [];
   const tris = [];
@@ -184,6 +184,26 @@ export function write3MF(pos, name = 'Objet') {
       tris.push(`<triangle v1="${tri[0]}" v2="${tri[1]}" v3="${tri[2]}"/>`);
     }
   }
+  return `<mesh><vertices>\n${verts.join('\n')}\n</vertices><triangles>\n${tris.join('\n')}\n</triangles></mesh>`;
+}
+
+// parts = [{ name, tris, color: '#RRGGBB' }]
+// - une seule partie : un objet simple
+// - plusieurs : un objet « assemblage » fait de plusieurs pièces. Dans
+//   ElegooSlicer / OrcaSlicer, chaque pièce peut recevoir son filament.
+export function write3MF(parts, name = 'Objet') {
+  if (!Array.isArray(parts)) parts = [{ name, tris: parts, color: '#F28C33' }];
+  const res = [];
+  const colors = parts.map((p) => `<base name="${escapeXml(p.name)}" displaycolor="${(p.color || '#F28C33').toUpperCase()}FF"/>`);
+  res.push(` <basematerials id="1">${colors.join('')}</basematerials>`);
+  parts.forEach((p, i) => {
+    res.push(`  <object id="${i + 2}" type="model" name="${escapeXml(p.name)}" pid="1" pindex="${i}">${meshXml(p.tris)}</object>`);
+  });
+  let buildId = 2;
+  if (parts.length > 1) {
+    buildId = parts.length + 2;
+    res.push(`  <object id="${buildId}" type="model" name="${escapeXml(name)}"><components>${parts.map((_, i) => `<component objectid="${i + 2}"/>`).join('')}</components></object>`);
+  }
 
   const model = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -191,16 +211,9 @@ export function write3MF(pos, name = 'Objet') {
     ' <metadata name="Application">Etabli 3D</metadata>',
     ` <metadata name="Title">${escapeXml(name)}</metadata>`,
     ' <resources>',
-    `  <object id="1" type="model" name="${escapeXml(name)}">`,
-    '   <mesh>',
-    '    <vertices>', verts.join('\n'), '    </vertices>',
-    '    <triangles>', tris.join('\n'), '    </triangles>',
-    '   </mesh>',
-    '  </object>',
+    ...res,
     ' </resources>',
-    ' <build>',
-    '  <item objectid="1"/>',
-    ' </build>',
+    ` <build><item objectid="${buildId}"/></build>`,
     '</model>',
   ].join('\n');
 

@@ -35,3 +35,13 @@ export function evaluate(shapes) {
   }
   return result ? polyToTris(toPoly(result)) : new Float32Array(0);
 }
+
+// Calcul par « partie » (une partie = une couleur d'impression).
+// Chaque partie garde ses formes « ajouter » ; les formes « creuser »
+// s'appliquent à toutes les parties (un trou traverse tout).
+export function evaluateParts(shapes) {
+  const parts = [];
+  for (const s of shapes) if (s.mode === 'add' && !parts.includes(s.part || 0)) parts.push(s.part || 0);
+  if (parts.length <= 1) return [{ part: parts[0] || 0, tris: evaluate(shapes) }];
+  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode === 'sub' || (s.part || 0) === p)) }));
+}

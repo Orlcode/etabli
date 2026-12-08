@@ -17,17 +17,20 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight } from './shapes.js';
+import { SHAPES, buildShape, polyToTris, nominalSize, halfHeight, defaultFields } from './shapes.js';
+import { TEMPLATES, PALETTE, defaults as tplDefaults, buildTemplate } from './templates.js';
+import { FONTS } from './text.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.2.2';
+export const VERSION = '0.3.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 
-const COLOR_OK = [0.95, 0.55, 0.2];
 const COLOR_BAD = [0.9, 0.3, 0.28];
+const hexToRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+const partColor = (i) => hexToRgb((PALETTE[i] || PALETTE[0])[1]);
 const GHOST_ADD = [0.35, 0.65, 1];
 const GHOST_SUB = [1, 0.3, 0.3];
 
@@ -38,7 +41,8 @@ const state = {
   meshes: new Map(), // fichiers importés : meshId → { tris, size, center }
   cache: new Map(), // formes déjà fabriquées : objId → { key, poly, tris }
   selected: null, // id de la forme choisie
-  result: new Float32Array(0), // la pièce finale (triangles)
+  result: new Float32Array(0), // la pièce finale (tous les triangles)
+  parts: [], // la pièce, couleur par couleur : [{ part, tris }]
   resultBox: null,
   undo: [],
   redo: [],
@@ -182,6 +186,14 @@ async function newProject() {
   openEditor(project, project.objects[0].id);
 }
 
+async function newFromTemplate(kind) {
+  const project = blankProject(TEMPLATES[kind].label);
+  project.template = { kind, v: tplDefaults(kind) };
+  project.objects = buildTemplate(kind, project.template.v);
+  await db.saveProject(project);
+  openEditor(project, null);
+}
+
 async function importAsProject(file) {
   busy(`Lecture de « ${file.name} »…`);
   await nextFrame();
@@ -258,7 +270,8 @@ function makeObject(kind, project) {
   const p = Object.fromEntries(def.params.map(([k, , v]) => [k, v]));
   const label = kind === 'hole' ? 'Trou' : def.label;
   const count = project.objects.filter((o) => o.name.startsWith(label)).length + 1;
-  const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
+  const obj = { id: uid(), type, name: `${label} ${count}`, mode: 'add', part: 0, p, pos: [0, 0, 0], rot: [0, 0, 0], useJeu: true };
+  if (def.fields) obj.f = defaultFields(type);
   if (kind === 'hole') {
     obj.mode = 'sub';
     // Un trou traverse toute la pièce par défaut (centré sur sa hauteur)
@@ -289,7 +302,8 @@ function openEditor(project, selectId) {
   $('#jeu-input').value = fmt(project.jeu);
   // Le bouton « retour » d'Android ramène à la liste au lieu de fermer l'appli
   if (history.state?.screen !== 'editor') history.pushState({ screen: 'editor' }, '');
-  selectTab(selectId ? 'dims' : 'tools');
+  $('#tab-model').hidden = !project.template;
+  selectTab(project.template ? 'model' : selectId ? 'dims' : 'tools');
   refreshAll();
   state.frameNext = true;
 }
@@ -297,9 +311,9 @@ function openEditor(project, selectId) {
 // Une modification = on garde l'état d'avant (pour « Annuler »)
 function change(fn, { rebuildForm = true } = {}) {
   const p = state.project;
-  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu });
+  const before = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template });
   fn(p);
-  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu });
+  const after = JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template });
   if (before === after) { if (rebuildForm) renderDims(); return; }
   state.undo.push(before);
   if (state.undo.length > 100) state.undo.shift();
@@ -310,16 +324,19 @@ function change(fn, { rebuildForm = true } = {}) {
 function undoRedo(from, to) {
   const p = state.project;
   if (!from.length) return;
-  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu }));
+  to.push(JSON.stringify({ objects: p.objects, jeu: p.jeu, template: p.template }));
   const snap = JSON.parse(from.pop());
   p.objects = snap.objects;
   p.jeu = snap.jeu;
+  p.template = snap.template;
   $('#jeu-input').value = fmt(p.jeu);
   if (!p.objects.some((o) => o.id === state.selected)) state.selected = null;
   refreshAll();
 }
 
 function refreshAll(rebuildForm = true) {
+  $('#tab-model').hidden = !state.project.template;
+  if (rebuildForm) renderModel();
   renderObjList();
   if (rebuildForm) renderDims();
   updateGhost();
@@ -342,7 +359,7 @@ function select(id, goToDims = false) {
 
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
 function shapeOf(obj) {
-  const key = JSON.stringify([obj.type, obj.mode, obj.p, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
+  const key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0]);
   const c = state.cache.get(obj.id);
   if (c && c.key === key) return c;
   const poly = buildShape(obj, state.project.jeu, state.meshes);
@@ -390,31 +407,56 @@ async function compute() {
     // On envoie des copies (le worker « reçoit » les données, elles quittent l'appli)
     shapes = p.objects.map((o) => {
       const { poly } = shapeOf(o);
-      return { mode: o.mode, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
+      return { mode: o.mode, part: o.part || 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
     });
   } catch (e) {
     return toast(e.message, true);
   }
+  state.lastShapes = shapes.map((s) => ({ ...s, pos: s.pos.slice(), sizes: s.sizes.slice() })); // copie pour l'export STL
   clearTimeout(calcShown);
   calcShown = setTimeout(() => ($('#overlay-calc').hidden = false), 150);
   if (worker) {
     worker.postMessage({ id, shapes }, shapes.flatMap((s) => [s.pos.buffer, s.sizes.buffer]));
   } else {
     // Secours : calcul direct (l'écran peut se figer un instant)
-    const { evaluate } = await import('./csg-eval.js');
-    try { onResult({ id, tris: evaluate(shapes) }); } catch (e) { onResult({ id, error: e.message }); }
+    const { evaluateParts } = await import('./csg-eval.js');
+    try { onResult({ id, parts: evaluateParts(shapes) }); } catch (e) { onResult({ id, error: e.message }); }
   }
 }
 
-function onResult({ id, tris, error }) {
+// Calcul « tout fusionné en un bloc » (export STL), à la demande
+const unionWaiters = new Map();
+function computeUnion() {
+  const shapes = state.lastShapes.map((s) => ({ ...s, pos: s.pos.slice(), sizes: s.sizes.slice() }));
+  if (state.parts.length <= 1) return Promise.resolve(state.result);
+  const id = `u${++reqId}`;
+  if (!worker) return import('./csg-eval.js').then((m) => m.evaluate(shapes));
+  return new Promise((resolve, reject) => {
+    unionWaiters.set(id, { resolve, reject });
+    worker.postMessage({ id, shapes, kind: 'union' }, shapes.flatMap((s) => [s.pos.buffer, s.sizes.buffer]));
+  });
+}
+
+function onResult({ id, parts, tris: unionTris, error }) {
+  if (unionWaiters.has(id)) {
+    const w = unionWaiters.get(id);
+    unionWaiters.delete(id);
+    return error ? w.reject(new Error(error)) : w.resolve(unionTris);
+  }
   if (id !== reqId) return; // un calcul plus récent est en route : on ignore celui-ci
   clearTimeout(calcShown);
   $('#overlay-calc').hidden = true;
   if (error) return toast(`Calcul impossible : ${error}`, true);
+  state.parts = parts.filter((p) => p.tris.length);
+  // Tous les triangles ensemble (pour mesurer, le volume…)
+  const total = state.parts.reduce((s, p) => s + p.tris.length, 0);
+  const tris = new Float32Array(total);
+  let o = 0;
+  for (const p of state.parts) { tris.set(p.tris, o); o += p.tris.length; }
   state.result = tris;
   const b = bounds(tris);
   state.resultBox = tris.length ? b : null;
-  viewer.setMesh(tris, b);
+  viewer.setMeshes(state.parts.map((p) => ({ tris: p.tris, color: partColor(p.part) })), b);
 
   const plate = state.settings.plate;
   let warn = '';
@@ -422,7 +464,7 @@ function onResult({ id, tris, error }) {
   else if (b.min[2] < -0.01) warn = 'Sous le plateau';
   else if (b.min[0] < -plate[0] / 2 - 0.01 || b.max[0] > plate[0] / 2 + 0.01 || b.min[1] < -plate[1] / 2 - 0.01 || b.max[1] > plate[1] / 2 + 0.01 || b.max[2] > plate[2] + 0.01)
     warn = 'Dépasse du plateau';
-  viewer.setColor(warn ? COLOR_BAD : COLOR_OK);
+  viewer.setTint(warn ? COLOR_BAD : null);
   $('#overlay-warn').hidden = !warn;
   $('#overlay-warn').textContent = warn;
   $('#overlay-dims').textContent = tris.length ? `${fmt(b.size[0])} × ${fmt(b.size[1])} × ${fmt(b.size[2])} mm` : '—';
@@ -441,6 +483,7 @@ function renderInfos() {
     ['Volume (pièce pleine)', `${fmt(vol)} cm³`],
     ['Triangles', fmt(state.result.length / 9)],
   ];
+  if (state.parts.length > 1) rows.push(['Couleurs', state.parts.map((p) => PALETTE[p.part][0]).join(', ')]);
   for (const [k, v] of rows) box.append(el('span', { textContent: k }), el('b', { textContent: v }));
 }
 
@@ -466,6 +509,8 @@ function describe(o) {
     case 'cone': return `Ø${fmt(p.D1)} → Ø${fmt(p.D2)} × ${fmt(p.H)}`;
     case 'sphere': return `Ø${fmt(p.D)}`;
     case 'mesh': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}`;
+    case 'text': return `« ${o.f.txt.replace(/\n/g, ' ')} » · ${fmt(p.S)} mm`;
+    case 'plate': return `${fmt(p.L)} × ${fmt(p.l)} × ${fmt(p.H)}${p.fw > 0 ? ' · cadre' : ''}${p.wave > 0 ? ' · vagues' : ''}`;
     default: return '';
   }
 }
@@ -482,7 +527,7 @@ function renderObjList() {
     const useless = o.mode === 'sub' && !seenAdd;
     if (o.mode === 'add') seenAdd = true;
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
-      el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon }),
+      el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${PALETTE[o.part || 0][1]}` : '' }),
       el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) })),
       el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : o.mode === 'sub' ? 'creuse' : 'ajoute' }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
@@ -491,8 +536,9 @@ function renderObjList() {
         e.stopPropagation();
         change((p) => { const j = i + d; [p.objects[i], p.objects[j]] = [p.objects[j], p.objects[i]]; });
       };
-      if (i > 0) li.append(el('button', { class: 'mv', textContent: '↑', 'aria-label': 'Monter', onclick: move(-1) }));
-      if (i < objs.length - 1) li.append(el('button', { class: 'mv', textContent: '↓', 'aria-label': 'Descendre', onclick: move(1) }));
+      if (o.tpl) li.append(el('span', { class: 'badge', textContent: 'modèle' }));
+      else if (i > 0) li.append(el('button', { class: 'mv', textContent: '↑', 'aria-label': 'Monter', onclick: move(-1) }));
+      if (!o.tpl && i < objs.length - 1) li.append(el('button', { class: 'mv', textContent: '↓', 'aria-label': 'Descendre', onclick: move(1) }));
       li.append(el('button', { class: 'mv', textContent: '✎', 'aria-label': 'Modifier les cotes', onclick: (e) => { e.stopPropagation(); selectTab('dims'); } }));
     }
     ol.append(li);
@@ -524,6 +570,16 @@ function renderDims() {
   if (!o) return;
   const def = SHAPES[o.type];
 
+  if (o.tpl) {
+    form.append(el('div', { class: 'section' },
+      el('h4', { textContent: o.name }),
+      el('p', { class: 'hint', textContent: `${describe(o)}. Cette forme est fabriquée par le modèle : change ses réglages dans l'onglet « Modèle ».` }),
+      el('div', { class: 'btn-row' },
+        el('button', { textContent: 'Aller au modèle', onclick: () => selectTab('model') }),
+        el('button', { textContent: 'Détacher le modèle', onclick: detachTemplate }))));
+    return;
+  }
+
   // Nom + mode
   const name = el('input', { value: o.name, 'aria-label': 'Nom de la forme' });
   name.addEventListener('change', () => change((p) => { const v = name.value.trim(); if (v) find(p, o.id).name = v; }));
@@ -531,6 +587,18 @@ function renderDims() {
     el('button', { class: `add${o.mode === 'add' ? ' on' : ''}`, textContent: '+ Ajouter', onclick: () => change((p) => (find(p, o.id).mode = 'add')) }),
     el('button', { class: `sub${o.mode === 'sub' ? ' on' : ''}`, textContent: '− Creuser', onclick: () => change((p) => (find(p, o.id).mode = 'sub')) }));
   form.append(el('div', { class: 'form-head' }, name), seg);
+
+  // Couleur (seulement pour les formes qui ajoutent)
+  if (o.mode === 'add') form.append(colorRow('Couleur', o.part || 0, (i) => change((p) => (find(p, o.id).part = i))));
+
+  // Réglages qui ne sont pas des nombres (texte, police…)
+  if (def.fields) {
+    const sec = el('div', { class: 'section' }, el('h4', { textContent: 'Réglages' }));
+    for (const [k, label, kind, , options] of def.fields) {
+      sec.append(fieldRow(label, kind, o.f[k], options, (v) => change((p) => { find(p, o.id).f[k] = v; })));
+    }
+    form.append(sec);
+  }
 
   // Dimensions
   const dims = el('div', { class: 'section' }, el('h4', { textContent: 'Dimensions' }));
@@ -576,6 +644,80 @@ function renderDims() {
 }
 
 const find = (p, id) => p.objects.find((o) => o.id === id);
+
+// Ligne de réglage non numérique : texte, police, case à cocher, liste
+function fieldRow(label, kind, value, options, onSet) {
+  let input;
+  if (kind === 'text') {
+    input = el('textarea', { rows: 2, value, 'aria-label': label });
+    input.addEventListener('change', () => { if (input.value.trim()) onSet(input.value.trim()); else input.value = value; });
+  } else if (kind === 'bool') {
+    input = el('input', { type: 'checkbox', checked: !!value });
+    input.addEventListener('change', () => onSet(input.checked));
+    return el('label', { class: 'check' }, input, el('span', { textContent: label }));
+  } else {
+    const opts = kind === 'font' ? FONTS.map(([k, l]) => [k, l]) : options;
+    input = el('select', { 'aria-label': label });
+    for (const [k, l] of opts) {
+      const op = el('option', { value: k, textContent: l });
+      if (kind === 'font') op.style.fontFamily = FONTS.find((f) => f[0] === k)[2];
+      input.append(op);
+    }
+    input.value = value;
+    input.addEventListener('change', () => onSet(input.value));
+  }
+  return el('label', { class: 'field' }, el('span', { textContent: label }), input);
+}
+
+// Choix d'une couleur parmi la palette
+function colorRow(label, value, onSet) {
+  const row = el('div', { class: 'color-row' }, el('span', { textContent: label }));
+  PALETTE.forEach(([name, hex], i) => row.append(el('button', {
+    class: `swatch${i === value ? ' on' : ''}`, style: `background:${hex}`, title: name, 'aria-label': name, onclick: () => onSet(i),
+  })));
+  return row;
+}
+
+// --- Onglet Modèle ---
+function renderModel() {
+  const box = $('#model-form');
+  box.replaceChildren();
+  const t = state.project?.template;
+  if (!t) return;
+  const T = TEMPLATES[t.kind];
+  box.append(el('p', { class: 'hint', textContent: `${T.icon} ${T.label} : ${T.desc}` }));
+  const set = (k) => (v) => change((p) => {
+    p.template.v[k] = v;
+    const user = p.objects.filter((o) => !o.tpl);
+    p.objects = [...buildTemplate(p.template.kind, p.template.v), ...user];
+  });
+  const sec = el('div', { class: 'section' });
+  for (const prm of T.params) {
+    const v = t.v[prm.k];
+    if (prm.kind === 'color') sec.append(colorRow(prm.label, v, set(prm.k)));
+    else if (prm.kind) sec.append(fieldRow(prm.label, prm.kind, v, prm.options, set(prm.k)));
+    else {
+      sec.append(numRow(prm.label, v, prm.unit ?? 'mm', prm.step || 1, (x) => {
+        if (!(x >= 0) || x > 2000) { toast('Valeur invalide.', true); return renderModel(); }
+        set(prm.k)(x);
+      }));
+      if (prm.help) sec.append(el('p', { class: 'hint small row-help', textContent: prm.help }));
+    }
+  }
+  box.append(sec);
+  box.append(el('button', { class: 'ghost-btn', textContent: 'Détacher le modèle (modifier chaque forme à la main)', onclick: detachTemplate }));
+}
+
+function detachTemplate() {
+  if (!confirm('Détacher le modèle ? Les formes deviennent modifiables une par une, mais l\'onglet Modèle disparaît.')) return;
+  change((p) => {
+    delete p.template;
+    p.objects = p.objects.map((o) => { const c = { ...o, id: uid() }; delete c.tpl; delete c.key; return c; });
+  });
+  state.selected = null;
+  selectTab('tools');
+  refreshAll();
+}
 const normAngle = (a) => { let r = ((a % 360) + 360) % 360; if (r > 180) r -= 360; return round2(r); };
 
 function setParam(id, k, v) {
@@ -750,7 +892,14 @@ async function exportAs(kind) {
   busy('Préparation du fichier…');
   await nextFrame();
   try {
-    const blob = kind === 'stl' ? writeSTL(state.result, name) : write3MF(state.result, name);
+    let blob;
+    if (kind === 'stl') {
+      // STL : tout fusionné en un seul bloc
+      blob = writeSTL(await computeUnion(), name);
+    } else {
+      // 3MF : une pièce par couleur (le trancheur peut donner un filament à chacune)
+      blob = write3MF(state.parts.map((p) => ({ name: PALETTE[p.part][0], tris: p.tris, color: PALETTE[p.part][1] })), name);
+    }
     download(blob, `${name}.${kind}`);
     toast(`${name}.${kind} enregistré dans Téléchargements.`);
   } catch (e) {
@@ -772,6 +921,7 @@ function bindUI() {
   $('#version').textContent = `v${VERSION}`;
 
   $('#new-btn').addEventListener('click', newProject);
+  for (const b of $$('[data-template]')) b.addEventListener('click', () => newFromTemplate(b.dataset.template));
   $('#file-input').addEventListener('change', (e) => {
     const f = e.target.files[0];
     e.target.value = '';
@@ -883,4 +1033,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { get viewer() { return viewer; }, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { get viewer() { return viewer; }, newFromTemplate, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
