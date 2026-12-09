@@ -1691,6 +1691,8 @@ function renderDimsBody() {
   }
 
   // Suivre la surface : à plat, épouser (projeté) ou enrouler autour d'un cylindre
+  // (ajouté au formulaire après les dimensions)
+  let followSec = null;
   if (WRAP_TYPES.has(o.type) && o.mode !== 'int' && !(o.type === 'sketch' && o.f?.op === 'revolve')) {
     const how = o.roll ? 'roll' : o.wrap ? 'wrap' : 'flat';
     const sec = el('div', { class: 'section' });
@@ -1700,7 +1702,7 @@ function renderDimsBody() {
       : how === 'wrap'
         ? `Le ${o.mode === 'add' ? 'dessous suit' : 'creux suit'} exactement la surface (même courbe), ${o.mode === 'add' ? 'relief' : 'profondeur'} ${fmt(o.p.H)} mm partout. Sur un cylindre étroit, préfère « Enrouler ».`
         : 'Colle d\'abord la forme sur une face (bouton 🧲), puis choisis « Épouser » (toute surface) ou « Enrouler » (cylindre : lettres non déformées).' }));
-    form.append(sec);
+    followSec = sec;
   }
 
   // Réglages qui ne sont pas des nombres (texte, police…)
@@ -1752,6 +1754,7 @@ function renderDimsBody() {
   form.append(dims);
   if (o.type === 'box') form.append(edgesSection(o));
   if (shellOK(o)) form.append(shellSection(o));
+  if (followSec) form.append(followSec);
 
   // Position
   const pos = el('div', { class: 'section' }, el('h4', { textContent: 'Position' }));
