@@ -17,7 +17,7 @@ import { parseSTL, writeSTL } from './stl.js';
 import { parse3MF, write3MF } from './threemf.js';
 import { bounds, volume, applyRot, rayHit, rayPick } from './geometry.js';
 import { analyze, regionTris, rotationForAxis } from './measure.js';
-import { rotBetween, turnRot, turnedBox, triNormal, regionNormal, frameForNormal, mul3, axisAngle, apply3, unit, dot, transpose3 } from './orient.js';
+import { rotBetween, turnRot, turnedBox, triNormal, regionNormal, frameForNormal, mul3, axisAngle, apply3, unit, dot, cross, transpose3 } from './orient.js';
 import { SHAPES, SCREWS, THREAD_SIZES, EDGE_LIST, shellOK, checkSketch, buildShape, rotMatrix, polyToTris, nominalSize, halfHeight, defaultFields, mirrorPoly, screwProfile, threadProfile } from './shapes.js';
 import { TEMPLATES, PALETTE, partHex, partName, defaults as tplDefaults, buildTemplate } from './templates.js';
 import { FONTS, addCustomFont, removeCustomFont } from './text.js';
@@ -30,7 +30,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.13.0';
+export const VERSION = '0.15.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -426,13 +426,13 @@ function select(id, goToDims = false) {
 
 // La forme « à plat », sans la projection sur la surface (sert à garder
 // son dessous ou son côté collé en place quand on change ses cotes)
-const flatPoly = (o) => (o.wrap ? buildShape({ ...o, wrap: undefined }, state.project.jeu, state.meshes) : shapeOf(o).poly);
+const flatPoly = (o) => (o.wrap || o.roll ? buildShape({ ...o, wrap: undefined, roll: undefined }, state.project.jeu, state.meshes) : shapeOf(o).poly);
 
 // Forme fabriquée (avec cache : on ne refait que ce qui a changé)
 // mir : symétries à appliquer à cette copie, [[axe, position du plan], …]
 function shapeOf(obj, cacheId = obj.id, mir = null) {
   // (pendant qu'on la fait glisser au doigt, on la montre à plat : la projection est refaite au lâcher)
-  if (obj.wrap && WRAP_TYPES.has(obj.type) && obj.mode !== 'int' && state.drag?.id !== obj.id) return wrapShapeOf(obj, cacheId, mir);
+  if ((obj.wrap || obj.roll) && WRAP_TYPES.has(obj.type) && obj.mode !== 'int' && state.drag?.id !== obj.id) return wrapShapeOf(obj, cacheId, mir);
   const clip = obj.clip && obj.mode === 'add';
   let key = JSON.stringify([obj.type, obj.mode, obj.p, obj.f, obj.shell, obj.edges, obj.pos, obj.rot, obj.useJeu, obj.meshId, obj.mode === 'sub' ? state.project.jeu : 0, mir]);
   // Une forme « rognée » dépend aussi des autres formes : leur état fait partie de la clé
@@ -505,6 +505,22 @@ const shiftPoly = (poly, d) => {
   for (let i = 0; i < pos.length; i += 3) { pos[i] += d[0]; pos[i + 1] += d[1]; pos[i + 2] += d[2]; }
   return { pos, sizes: poly.sizes, min: poly.min.map((v, k) => v + d[k]), max: poly.max.map((v, k) => v + d[k]) };
 };
+// Même chose, mais en s'écartant de l'axe d'un cylindre (texte enroulé) :
+// chaque point s'éloigne de l'axe de d, donc l'épaisseur reste la même tout autour
+const radialPoly = (poly, roll, d) => {
+  const a = unit(roll.a), c = roll.c;
+  const pos = Float64Array.from(poly.pos);
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < pos.length; i += 3) {
+    const w = [pos[i] - c[0], pos[i + 1] - c[1], pos[i + 2] - c[2]];
+    const t = w[0] * a[0] + w[1] * a[1] + w[2] * a[2];
+    const r = [w[0] - a[0] * t, w[1] - a[1] * t, w[2] - a[2] * t];
+    const l = Math.hypot(r[0], r[1], r[2]);
+    if (l > 1e-6) for (let k = 0; k < 3; k++) pos[i + k] += r[k] / l * d;
+    for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], pos[i + k]); max[k] = Math.max(max[k], pos[i + k]); }
+  }
+  return { pos, sizes: poly.sizes, min, max };
+};
 const boxesTouch = (a, b) => [0, 1, 2].every((k) => a.min[k] <= b.max[k] && b.min[k] <= a.max[k]);
 
 // Surfaces sur lesquelles la forme se projette : les formes qui ajoutent
@@ -515,7 +531,7 @@ function wrapTargets(obj) {
 
 function wrapShapeOf(obj, cacheId, mir) {
   const targets = wrapTargets(obj);
-  let key = JSON.stringify(['wrap', obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.up, mir]);
+  let key = JSON.stringify(['wrap', obj.type, obj.mode, obj.p, obj.f, obj.pos, obj.rot, obj.up, obj.roll, mir]);
   key += JSON.stringify(targets.map((o) => [o.id, o.type, o.p, o.f, o.shell, o.edges, o.pos, o.rot, o.rep, o.sym, o.meshId]));
   const c = state.cache.get(cacheId);
   if (c && c.key === key) return c;
@@ -528,7 +544,7 @@ function wrapShapeOf(obj, cacheId, mir) {
 
 function buildWrapped(obj, targets) {
   const n = unit(obj.up || [0, 0, 1]);
-  const flat = buildShape({ ...obj, wrap: undefined, useJeu: false }, 0, state.meshes);
+  const flat = buildShape({ ...obj, wrap: undefined, roll: undefined, useJeu: false }, 0, state.meshes);
   const h = obj.p.H;
   const nominal = nominalSize(obj);
   // Hauteur de la colonne : assez pour rattraper la courbure sous la forme
@@ -537,7 +553,15 @@ function buildWrapped(obj, targets) {
   const tallP = { ...obj.p, H: 2 * reach };
   if ('c' in tallP) tallP.c = 0;
   if ('cb' in tallP) tallP.cb = 0;
-  const tall = buildShape({ ...obj, p: tallP, wrap: undefined, useJeu: false, mode: 'add', shell: undefined }, 0, state.meshes);
+  if (obj.roll) {
+    // Enroulé autour d'un cylindre connu : pas besoin de projeter, on courbe
+    // directement la forme. En relief elle entre un peu dans la pièce (assez pour
+    // passer sous les facettes du cylindre), en creux elle dépasse un peu au-dessus.
+    const R = obj.roll.R, sink = 0.25 + R * 0.005, H = h + sink;
+    const thin = buildShape({ ...obj, p: { ...tallP, H }, wrap: undefined, roll: undefined, useJeu: false, mode: 'add', shell: undefined }, 0, state.meshes);
+    return rollWarp(obj, thin, obj.mode === 'add' ? R - sink : R - h, H);
+  }
+  const tall = buildShape({ ...obj, p: tallP, wrap: undefined, roll: undefined, useJeu: false, mode: 'add', shell: undefined }, 0, state.meshes);
   // Les surfaces proches de la colonne (copies comprises)
   const polys = [];
   for (const t of targets) {
@@ -549,23 +573,25 @@ function buildWrapped(obj, targets) {
   }
   if (!polys.length) return flat; // rien en dessous : la forme reste plate
   const col = fromPoly(tall);
+  // Décalage de la surface : le long de la normale, ou en s'écartant de l'axe (enroulé)
+  const off = obj.roll ? (pl, d) => radialPoly(pl, obj.roll, d) : (pl, d) => shiftPoly(pl, n.map((v) => v * d));
   let out;
   if (obj.mode === 'add') {
     out = null;
     for (const pl of polys) {
-      const part = intersect(col, fromPoly(shiftPoly(pl, n.map((v) => v * h))));
+      const part = intersect(col, fromPoly(off(pl, h)));
       if (part.length) out = out ? union(out, part) : part;
     }
     if (!out) return flat;
-    for (const pl of polys) out = subtract(out, fromPoly(shiftPoly(pl, n.map((v) => -v * WRAP_SINK))));
+    for (const pl of polys) out = subtract(out, fromPoly(off(pl, -WRAP_SINK)));
   } else {
     // Creux : la colonne moins la pièce enfoncée de la profondeur…
     let e = col;
-    for (const pl of polys) e = subtract(e, fromPoly(shiftPoly(pl, n.map((v) => -v * h))));
+    for (const pl of polys) e = subtract(e, fromPoly(off(pl, -h)));
     // …puis on ne garde que ce qui est dans la pièce (+ un peu au-dessus pour une découpe nette)
     out = null;
     for (const pl of polys) {
-      const part = intersect(e, fromPoly(shiftPoly(pl, n.map((v) => v * STICK_LIFT))));
+      const part = intersect(e, fromPoly(off(pl, STICK_LIFT)));
       if (part.length) out = out ? union(out, part) : part;
     }
     if (!out) return flat;
@@ -576,6 +602,164 @@ function buildWrapped(obj, targets) {
   for (let i = 0; i < res.pos.length; i += 3) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], res.pos[i + k]); max[k] = Math.max(max[k], res.pos[i + k]); }
   res.min = min; res.max = max;
   return res;
+}
+
+
+// =====================================================================
+//  ENROULER AUTOUR D'UN CYLINDRE (v0.15)
+// ---------------------------------------------------------------------
+//  Au lieu d'être projetées (les lettres du bord s'étirent), les lettres
+//  sont « pliées » autour du cylindre comme une étiquette collée : chaque
+//  point garde sa distance le long de la surface. o.roll = { a: axe,
+//  c: un point de l'axe, R: rayon } est mesuré sur la surface touchée.
+//  On part de la forme collée à plat (tangente au cylindre) : la distance
+//  au point de contact devient un angle (distance / rayon), la hauteur
+//  au-dessus de la face devient une distance à la surface.
+// =====================================================================
+// La colonne de la forme est d'abord « resserrée » le long du cylindre :
+// un point à la distance x du milieu est ramené à R·sin(x/R). Projetée
+// ensuite sur le cylindre (comme « Épouser »), elle y retrouve la longueur
+// x mesurée SUR la surface : les lettres ne sont pas étirées.
+// base : distance à l'axe du dessous de la forme ; H : son épaisseur.
+// Chaque point s'enroule : son écart sur le côté devient un angle autour de l'axe,
+// sa hauteur au-dessus de la surface une distance à l'axe. Le dessus et le dessous
+// se correspondent par un agrandissement depuis un point de l'axe : ainsi chaque
+// paroi reste plate (sans pli), ce qui garde le calcul de fusion bien fermé.
+// Normale d'une face (méthode de Newell), null si elle est écrasée
+function faceNormal(f) {
+  let x = 0, y = 0, z = 0;
+  for (let i = 0; i < f.length; i++) {
+    const A = f[i], B = f[(i + 1) % f.length];
+    x += (A[1] - B[1]) * (A[2] + B[2]); y += (A[2] - B[2]) * (A[0] + B[0]); z += (A[0] - B[0]) * (A[1] + B[1]);
+  }
+  const l = Math.hypot(x, y, z);
+  return l < 1e-12 ? null : [x / l, y / l, z / l];
+}
+
+function rollWarp(obj, poly, base, H) {
+  const { a: a0, c: C, R } = obj.roll;
+  const a = unit(a0);
+  const P = obj.pos, w = P.map((v, k) => v - C[k]);
+  const up = obj.up || w, ua = dot(up, a);
+  const u0 = unit(up.map((v, k) => v - a[k] * ua));
+  const t = cross(a, u0);
+  const zP = dot(w, a);
+  const rel = (q, dir) => (q[0] - P[0]) * dir[0] + (q[1] - P[1]) * dir[1] + (q[2] - P[2]) * dir[2];
+  const step = Math.max(0.5, R * 0.09); // un côté ne couvre pas plus de ~5° du tour
+  const lim = Math.PI * 0.98;
+  const warp = (q) => {
+    const ang = Math.max(-lim, Math.min(lim, rel(q, t) / R)), k = (base + H / 2 + rel(q, u0)) / R, z = rel(q, a);
+    return [0, 1, 2].map((i) => C[i] + a[i] * zP + k * (a[i] * z + R * (u0[i] * Math.cos(ang) + t[i] * Math.sin(ang))));
+  };
+  // 1. Les côtés trop longs sont recoupés (mêmes points pour les deux faces qui les partagent)
+  const faces = [];
+  let o = 0;
+  for (const n of poly.sizes) {
+    const v = [];
+    for (let k = 0; k < n; k++) v.push([poly.pos[(o + k) * 3], poly.pos[(o + k) * 3 + 1], poly.pos[(o + k) * 3 + 2]]);
+    o += n;
+    const out = [];
+    for (let k = 0; k < n; k++) {
+      const A = v[k], B = v[(k + 1) % n];
+      out.push(A);
+      const m = Math.ceil(Math.abs(rel(A, t) - rel(B, t)) / step);
+      if (m < 2) continue;
+      const fw = A.join() < B.join(), S = fw ? A : B, E = fw ? B : A;
+      const mid = [];
+      for (let i = 1; i < m; i++) mid.push([0, 1, 2].map((c) => S[c] + (E[c] - S[c]) * i / m));
+      if (!fw) mid.reverse();
+      out.push(...mid);
+    }
+    faces.push(out);
+  }
+  // 2. Parois (face qui contient la direction « vers l'extérieur ») : en bandes planes.
+  //    Dessus / dessous : en triangles recoupés, qui suivent la courbe.
+  const res = [];
+  for (const f of faces) {
+    const nn = faceNormal(f);
+    if (nn && Math.abs(dot(nn, u0)) < 0.5) {
+      const side = unit(cross(nn, u0));
+      const lo = Math.min(...f.map((q) => rel(q, u0))), hi = Math.max(...f.map((q) => rel(q, u0)));
+      const cols = new Map();
+      let ok = true;
+      for (const q of f) {
+        const e = rel(q, u0), key = Math.round(rel(q, side) * 1e6);
+        const c = cols.get(key) || {};
+        if (Math.abs(e - lo) < 1e-6) c.lo = q; else if (Math.abs(e - hi) < 1e-6) c.hi = q; else ok = false;
+        cols.set(key, c);
+      }
+      const keys = [...cols.keys()].sort((x, y) => x - y);
+      if (ok && keys.every((k) => cols.get(k).lo && cols.get(k).hi)) {
+        for (let i = 0; i + 1 < keys.length; i++) {
+          const c0 = cols.get(keys[i]), c1 = cols.get(keys[i + 1]);
+          let q = [c0.lo, c1.lo, c1.hi, c0.hi];
+          const qn = faceNormal(q);
+          if (qn && dot(qn, nn) < 0) q = q.reverse();
+          res.push(q);
+        }
+        continue;
+      }
+    }
+    // Triangles en éventail depuis le centre, puis recoupés tant qu'un côté est trop long
+    const ctr = [0, 1, 2].map((c) => f.reduce((sum, q) => sum + q[c], 0) / f.length);
+    const stack = [];
+    for (let k = 0; k < f.length; k++) stack.push([ctr, f[k], f[(k + 1) % f.length]]);
+    while (stack.length) {
+      const T = stack.pop();
+      let worst = -1, ext = step;
+      for (let k = 0; k < 3; k++) { const e = Math.abs(rel(T[k], t) - rel(T[(k + 1) % 3], t)); if (e > ext) { ext = e; worst = k; } }
+      if (worst < 0 || res.length > 2e6) { res.push(T); continue; }
+      const A = T[worst], B = T[(worst + 1) % 3], Cc = T[(worst + 2) % 3];
+      const M = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2, (A[2] + B[2]) / 2];
+      stack.push([A, M, Cc], [M, B, Cc]);
+    }
+  }
+  // 3. On enroule
+  let total = 0;
+  for (const f of res) total += f.length;
+  const pos = new Float64Array(total * 3), sizes = new Uint32Array(res.length);
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  o = 0;
+  res.forEach((f, i) => {
+    sizes[i] = f.length;
+    for (const q of f) for (const v of warp(q)) { const k = o % 3; pos[o++] = v; min[k] = Math.min(min[k], v); max[k] = Math.max(max[k], v); }
+  });
+  return { pos, sizes, min, max };
+}
+
+// Mesure le cylindre sous la forme (o collée sur sa surface) : { a, c, R } ou null
+function cylinderUnder(o) {
+  const p = state.project, objs = stickMembers(p, o);
+  const n = unit(o.up || [0, 0, 1]);
+  let plan;
+  try { plan = stickPlan(objs, [0, 0, 0], n); } catch { return null; }
+  const skip = new Set(objs.map((m) => m.id));
+  const from = plan.A.map((v, k) => v + n[k] * 2), back = n.map((v) => -v);
+  let best = Infinity, hit = null;
+  for (const t of p.objects) {
+    if (t.mode !== 'add' || skip.has(t.id)) continue;
+    let tris; try { tris = allTris(t); } catch { continue; }
+    const r = rayPick(from, back, tris);
+    if (r.i >= 0 && r.t < best) { best = r.t; hit = { tris, i: r.i, point: from.map((v, k) => v + back[k] * r.t) }; }
+  }
+  if (!hit) return null;
+  let r;
+  try { r = analyze(hit.tris, hit.i, hit.point); } catch { return null; }
+  if (r.kind !== 'cyl' || r.hole) return null;
+  const R = Math.min(...r.segments.map((g) => Math.min(g.r0, g.r1)));
+  const Rmax = Math.max(...r.segments.map((g) => Math.max(g.r0, g.r1)));
+  if (Rmax - R > 0.05 * R) return null; // cône : pas un vrai cylindre
+  return { a: r.axis.map((v) => Math.round(v * 1e6) / 1e6), c: r.base.map((v) => Math.round(v * 1e4) / 1e4), R: Math.round(((R + Rmax) / 2) * 1e4) / 1e4 };
+}
+
+// Choix « suivre la surface » : 'flat' (à plat), 'wrap' (épouser), 'roll' (enrouler)
+function setFollow(o, how) {
+  if (how === 'roll') {
+    const cyl = cylinderUnder(o);
+    if (!cyl) { toast('Pas de cylindre sous la forme : colle-la d\'abord (🧲) sur le côté d\'un cylindre (tube, tasse, STL rond…).', true, 6000); return renderDims(); }
+    change((p) => { const t = find(p, o.id); delete t.wrap; t.roll = cyl; });
+    toast(`Texte enroulé autour d'un cylindre de Ø ${fmt(round2(cyl.R * 2))} mm.`);
+  } else change((p) => { const t = find(p, o.id); delete t.roll; if (how === 'wrap') t.wrap = true; else delete t.wrap; });
 }
 
 // Répétition : une forme peut être recopiée en grille ou en cercle,
@@ -1164,6 +1348,7 @@ function groupSection(o) {
     return sec;
   }
   sec.append(el('p', { class: 'hint small', textContent: `Groupe « ${o.group} » : ${members.length} forme${members.length > 1 ? 's' : ''} (${members.map((m) => m.name).join(', ')}).` }));
+  sec.append(el('button', { class: 'ghost-btn', textContent: '★ Enregistrer ce groupe dans « Mes outils »', onclick: () => saveMyTool(o.group) }));
   // Déplacer
   const d = [0, 0, 0];
   const row = el('div', { class: 'align-row group-move' });
@@ -1505,15 +1690,17 @@ function renderDimsBody() {
       el('p', { class: 'hint small', textContent: 'Pour boucher une encoche, une fente, un creux de n\'importe quelle forme : pose cette forme par-dessus, un peu plus grande. Elle est coupée là où elle dépasserait de la surface autour, et comble seulement le creux.' })));
   }
 
-  // Épouser la surface (texte, esquisse, formes plates…)
+  // Suivre la surface : à plat, épouser (projeté) ou enrouler autour d'un cylindre
   if (WRAP_TYPES.has(o.type) && o.mode !== 'int' && !(o.type === 'sketch' && o.f?.op === 'revolve')) {
-    const cb = el('input', { type: 'checkbox', checked: !!o.wrap });
-    cb.addEventListener('change', () => change((p) => { const t = find(p, o.id); if (cb.checked) t.wrap = true; else delete t.wrap; }));
-    form.append(el('div', { class: 'section' },
-      el('label', { class: 'check' }, cb, el('span', { textContent: 'Épouser la surface de la pièce' })),
-      el('p', { class: 'hint small', textContent: o.mode === 'add'
-        ? `Le dessous suit exactement la surface en dessous (même courbe), et le relief garde partout ${fmt(o.p.H)} mm (sa hauteur). Colle d'abord la forme sur la face (bouton 🧲), puis coche cette case.`
-        : `Le creux suit exactement la surface (même courbe), sur ${fmt(o.p.H)} mm de profondeur (sa hauteur). Colle d'abord la forme sur la face (bouton 🧲), puis coche cette case.` })));
+    const how = o.roll ? 'roll' : o.wrap ? 'wrap' : 'flat';
+    const sec = el('div', { class: 'section' });
+    sec.append(fieldRow('Suivre la surface de la pièce', 'select', how, [['flat', 'Non (forme à plat)'], ['wrap', 'Épouser (projetée sur la surface)'], ['roll', 'Enrouler autour d\'un cylindre']], (v) => setFollow(o, v)));
+    sec.append(el('p', { class: 'hint small', textContent: how === 'roll'
+      ? `Enroulée comme une étiquette autour d'un cylindre de Ø ${fmt(round2(o.roll.R * 2))} mm : les lettres ne sont pas déformées. ${o.mode === 'add' ? 'Relief' : 'Profondeur'} : ${fmt(o.p.H)} mm.`
+      : how === 'wrap'
+        ? `Le ${o.mode === 'add' ? 'dessous suit' : 'creux suit'} exactement la surface (même courbe), ${o.mode === 'add' ? 'relief' : 'profondeur'} ${fmt(o.p.H)} mm partout. Sur un cylindre étroit, préfère « Enrouler ».`
+        : 'Colle d\'abord la forme sur une face (bouton 🧲), puis choisis « Épouser » (toute surface) ou « Enrouler » (cylindre : lettres non déformées).' }));
+    form.append(sec);
   }
 
   // Réglages qui ne sont pas des nombres (texte, police…)
@@ -2096,7 +2283,17 @@ function dragStart(x, y) {
   try { t = rayHit(origin, dir, allTris(o)); } catch { /* forme invalide */ } // toutes les copies (répétition)
   if (!Number.isFinite(t)) return false; // le doigt n'est pas sur la forme : la vue tourne
   const hit = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
+  // Aimantation : les boîtes des autres formes (et de la pièce), prises une fois au début
+  let box0 = null, refs = [];
+  if (!o.up && state.settings.snap !== false) {
+    try { box0 = boxOf(o); } catch { /* forme invalide */ }
+    for (const x of state.project.objects) {
+      if (x.id === o.id || (o.group && x.group === o.group)) continue;
+      try { refs.push({ name: x.name, ...boxOf(x) }); } catch { /* ignorée */ }
+    }
+  }
   state.drag = {
+    box0, refs, pos0: o.pos.slice(),
     id: o.id, z: hit[2], stuck: !!o.up, off: [o.pos[0] - hit[0], o.pos[1] - hit[1]], moved: false,
     before: JSON.stringify({ objects: state.project.objects, jeu: state.project.jeu, template: state.project.template, vars: state.project.vars, variants: state.project.variants }),
   };
@@ -2112,22 +2309,71 @@ function dragMove(x, y) {
   // Le doigt glisse sur un plan horizontal, à la hauteur où on a attrapé la forme
   const t = (d.z - origin[2]) / dir[2];
   if (t < 0) return;
-  const nx = snap(origin[0] + dir[0] * t + d.off[0]), ny = snap(origin[1] + dir[1] * t + d.off[1]);
+  let nx = snap(origin[0] + dir[0] * t + d.off[0]), ny = snap(origin[1] + dir[1] * t + d.off[1]);
   const o = find(state.project, d.id);
-  if (!o || (o.pos[0] === nx && o.pos[1] === ny)) return;
+  if (!o) return;
+  const mag = magnet(d, [nx, ny]);
+  [nx, ny] = mag.pos;
+  viewer.setGuides(mag.guides);
+  if (o.pos[0] === nx && o.pos[1] === ny) return;
   o.pos[0] = nx; o.pos[1] = ny;
   if (o.ex) { delete o.ex['pos.0']; delete o.ex['pos.1']; if (!Object.keys(o.ex).length) delete o.ex; }
   d.moved = true;
-  $('#overlay-dims').textContent = `${o.name} → X ${fmt(nx)} · Y ${fmt(ny)}`;
+  $('#overlay-dims').textContent = `${o.name} → X ${fmt(nx)} · Y ${fmt(ny)}${mag.text}`;
   updateGhost();
   scheduleCompute();
 }
 
 // cancel = true : le geste n'était pas un déplacement (ex. un 2e doigt
 // s'est posé : c'est un pincement pour zoomer) → la forme revient à sa place.
+
+// =====================================================================
+//  AIMANTATION (v0.14) : en glissant une forme au doigt, elle s'accroche
+//  aux bords et aux centres des autres formes (en X et en Y), avec une
+//  ligne jaune de repère, et l'écart à la forme la plus proche s'affiche.
+// =====================================================================
+function magnet(d, [nx, ny]) {
+  const out = { pos: [nx, ny], guides: [], text: '' };
+  if (!d.box0) return out;
+  const delta = [nx - d.pos0[0], ny - d.pos0[1]];
+  const mine = (k) => [d.box0.min[k] + delta[k], (d.box0.min[k] + d.box0.max[k]) / 2 + delta[k], d.box0.max[k] + delta[k]];
+  const thr = Math.max(0.4, viewer.dist * 0.012); // distance d'accroche, plus grande quand on voit de loin
+  const z = Math.max(0.05, d.box0.min[2]);
+  for (const k of [0, 1]) {
+    let best = null;
+    for (const b of d.refs) {
+      const rv = [b.min[k], (b.min[k] + b.max[k]) / 2, b.max[k]];
+      for (const r of rv) for (const m of mine(k)) {
+        const diff = r - m;
+        if (Math.abs(diff) < thr && (!best || Math.abs(diff) < Math.abs(best.diff))) best = { diff, r, b };
+      }
+    }
+    if (!best) continue;
+    out.pos[k] = round2(out.pos[k] + best.diff);
+    delta[k] += best.diff;
+    // Ligne de repère : le long de l'autre axe, de ma forme à la forme d'accroche
+    const j = 1 - k, m = mine(j);
+    const lo = Math.min(m[0], best.b.min[j]) - 3, hi = Math.max(m[2], best.b.max[j]) + 3;
+    const a = [0, 0, z], c = [0, 0, z];
+    a[k] = c[k] = best.r; a[j] = lo; c[j] = hi;
+    out.guides.push(...a, ...c);
+  }
+  // Écart avec la forme la plus proche (bord à bord)
+  let near = null;
+  for (const b of d.refs) {
+    const gx = Math.max(0, b.min[0] - mine(0)[2], mine(0)[0] - b.max[0]);
+    const gy = Math.max(0, b.min[1] - mine(1)[2], mine(1)[0] - b.max[1]);
+    const g = Math.hypot(gx, gy);
+    if (!near || g < near.g) near = { g, gx, gy, name: b.name };
+  }
+  if (near) out.text = near.g < 0.005 ? ` · touche « ${near.name} »` : ` · écart avec « ${near.name} » : ${near.gx ? `↔ ${fmt(round2(near.gx))}` : ''}${near.gx && near.gy ? ' ' : ''}${near.gy ? `↕ ${fmt(round2(near.gy))}` : ''} mm`;
+  return out;
+}
+
 function dragEnd(cancel = false) {
   const d = state.drag;
   state.drag = null;
+  viewer.setGuides(null);
   if (!d || !d.moved) return;
   if (cancel) {
     state.project.objects = JSON.parse(d.before).objects;
@@ -2730,6 +2976,118 @@ function centerOnFace(o) {
   toast(`« ${o.group || o.name} » centrée sur la face de « ${h.t.name} ».`);
 }
 
+
+// =====================================================================
+//  MES OUTILS (v0.14) : un groupe enregistré, réutilisable partout
+// ---------------------------------------------------------------------
+//  Les formes du groupe sont rangées « droites » (décollées de leur face),
+//  posées sur le plateau et centrées, dans les réglages du téléphone
+//  (state.settings.myTools). Un fichier importé du groupe est recopié à
+//  part (IndexedDB, id « tool-… ») : supprimer un projet ne l'efface pas.
+// =====================================================================
+async function saveMyTool(groupName) {
+  const p = state.project;
+  const members = groupMembers(p, groupName);
+  if (!members.length) return;
+  const why = canTurn(members);
+  if (why) return toast(why, true, 6000);
+  const name = prompt('Nom de l\'outil :', groupName);
+  if (!name || !name.trim()) return;
+  // Remise droite (si collé sur une face), puis posé au centre du plateau
+  const u = members[0].up || [0, 0, 1];
+  let res;
+  try { res = turnObjects(members, transpose3(frameForNormal(u))); } catch (e) { return toast(e.message, true); }
+  const adds = res.filter((r) => r.mode === 'add');
+  const ref = adds.length ? adds : res;
+  const min = [0, 1, 2].map((k) => Math.min(...ref.map((r) => r.min[k]))), max = [0, 1, 2].map((k) => Math.max(...ref.map((r) => r.max[k])));
+  const shift = [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]];
+  busy('Enregistrement de l\'outil…');
+  try {
+    const objects = [];
+    for (const m of members) {
+      const r = res.find((x) => x.id === m.id);
+      const c = JSON.parse(JSON.stringify(m));
+      for (const k of ['id', 'group', 'up', 'tool', 'ex']) delete c[k];
+      c.rot = r.rot;
+      c.pos = r.pos.map((v, k) => round2(v + shift[k]) || 0);
+      if (c.type === 'mesh') {
+        const meshId = `tool-${uid()}`;
+        await db.putMesh(meshId, state.meshes.get(m.meshId).tris);
+        c.meshId = meshId;
+      }
+      objects.push(c);
+    }
+    const list = state.settings.myTools || [];
+    list.push({ id: uid(), name: name.trim(), objects });
+    state.settings.myTools = list;
+    db.saveSettings(state.settings);
+    renderMyTools();
+    toast(`« ${name.trim()} » ajouté à « Mes outils » (onglet Mallette). Il est utilisable dans tous tes projets.`, false, 5000);
+  } catch (e) {
+    toast(`Enregistrement impossible : ${e.message}`, true);
+  } finally { busy(); }
+}
+
+function renderMyTools() {
+  const box = $('#my-tools');
+  const list = state.settings.myTools || [];
+  box.replaceChildren();
+  $('#my-tools-empty').hidden = list.length > 0;
+  for (const t of list) {
+    box.append(el('div', { class: 'tool' },
+      el('button', { 'data-mytool': t.id, onclick: () => insertMyTool(t.id) }, el('span', { textContent: '★' }), document.createTextNode(t.name)),
+      el('button', { class: 'help-btn mytool-del', textContent: '✕', 'aria-label': `Supprimer l'outil ${t.name}`, title: 'Supprimer cet outil', onclick: () => deleteMyTool(t.id) })));
+  }
+}
+
+async function deleteMyTool(id) {
+  const list = state.settings.myTools || [];
+  const t = list.find((x) => x.id === id);
+  if (!t || !confirm(`Supprimer l'outil « ${t.name} » ? (Les projets qui l'utilisent ne changent pas.)`)) return;
+  await db.deleteMeshes(t.objects.filter((o) => o.meshId).map((o) => o.meshId)).catch(() => {});
+  state.settings.myTools = list.filter((x) => x.id !== id);
+  db.saveSettings(state.settings);
+  renderMyTools();
+}
+
+async function insertMyTool(id) {
+  const t = (state.settings.myTools || []).find((x) => x.id === id);
+  if (!t) return;
+  const p = state.project;
+  const n = p.objects.filter((o) => o.group && o.group.startsWith(t.name)).map((o) => o.group);
+  const name = `${t.name} ${new Set(n).size + 1}`;
+  const others = p.objects.some((o) => o.mode === 'add');
+  const objs = [];
+  try {
+    for (const o of t.objects) {
+      const c = JSON.parse(JSON.stringify(o));
+      c.id = uid();
+      c.group = name;
+      if (c.type === 'mesh') {
+        const tris = await db.getMesh(o.meshId);
+        if (!tris) throw new Error('fichier de l\'outil introuvable');
+        c.meshId = uid();
+        await db.putMesh(c.meshId, tris);
+        registerMesh(c.meshId, tris);
+      }
+      objs.push(c);
+    }
+    // Posé à droite de la pièce actuelle
+    if (others && state.resultBox) {
+      const minX = Math.min(...objs.map((o) => buildShape(o, 0, state.meshes).min[0]));
+      const dx = state.resultBox.max[0] + 10 - minX;
+      for (const c of objs) c.pos[0] = round2(c.pos[0] + dx);
+    }
+  } catch (e) { return toast(`Outil inutilisable : ${e.message}`, true); }
+  change((pr) => pr.objects.push(...objs));
+  select(objs[0].id, true);
+  state.frameNext = true;
+  if (others) {
+    startSticking(objs[0].id);
+    toast(`« ${name} » ajouté. Touche la face où le poser (ou à côté de la pièce pour le laisser sur le plateau).`, false, 6000);
+  } else toast(`« ${name} » ajouté.`);
+}
+
 // =====================================================================
 //  OUTIL MESURER
 // =====================================================================
@@ -2939,6 +3297,7 @@ function bindUI() {
 
   for (const t of $$('.tab')) t.addEventListener('click', () => selectTab(t.dataset.tab));
   for (const b of $$('[data-add]')) b.addEventListener('click', () => addShape(b.dataset.add));
+  renderMyTools();
   for (const [kind, T] of Object.entries(TEMPLATES)) {
     $('#tool-kits').append(el('button', { 'data-kit': kind, onclick: () => insertTool(kind) }, el('span', { textContent: T.icon }), document.createTextNode(T.toolLabel || T.label)));
   }
@@ -3033,6 +3392,10 @@ function bindUI() {
     toast(`Jeu par défaut : ${fmt(state.settings.jeu)} mm pour les nouvelles pièces.`);
   } }));
 
+  // Réglages : aimantation au glisser
+  $('#snap-setting').checked = state.settings.snap !== false;
+  $('#snap-setting').addEventListener('change', (e) => { state.settings.snap = e.target.checked; db.saveSettings(state.settings); });
+
   // Réglages : taille du plateau
   ['#plate-x', '#plate-y', '#plate-z'].map((s) => $(s)).forEach((inp, i) => {
     inp.value = fmt(state.settings.plate[i]);
@@ -3101,4 +3464,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { setSection, applySection, centerOnFace, shapeOf, insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { setFollow, cylinderUnder, magnet, saveMyTool, insertMyTool, deleteMyTool, renderMyTools, setSection, applySection, centerOnFace, shapeOf, insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };

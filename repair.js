@@ -176,6 +176,57 @@ function dedupe(out) {
   return Float32Array.from(kept);
 }
 
+// Dernier recours : une fente minuscule restée ouverte (bord fermé de moins de 1 mm,
+// une miette de calcul là où deux surfaces courbes se frôlent) est bouchée par
+// quelques triangles. Une vraie ouverture, plus grande, n'est jamais touchée.
+const PATCH = 1;
+function patchSmallHoles(tris) {
+  const q = 1e4;
+  const key = (i) => `${Math.round(tris[i] * q)},${Math.round(tris[i + 1] * q)},${Math.round(tris[i + 2] * q)}`;
+  const E = new Map(); // arête orientée a→b → nombre
+  const P = new Map(); // clé → coordonnées
+  for (let t = 0; t < tris.length; t += 9) {
+    for (let k = 0; k < 3; k++) {
+      const i = t + 3 * k, j = t + 3 * ((k + 1) % 3);
+      const a = key(i), b = key(j);
+      if (a === b) continue;
+      P.set(a, [tris[i], tris[i + 1], tris[i + 2]]);
+      E.set(`${a}|${b}`, (E.get(`${a}|${b}`) || 0) + 1);
+    }
+  }
+  // Bords : arête a→b sans son retour b→a. Le bouchon parcourt b→a.
+  const next = new Map(), odd = new Set();
+  for (const [e, n] of E) {
+    const [a, b] = e.split('|');
+    const back = E.get(`${b}|${a}`) || 0;
+    if (n > back) { if (next.has(b)) odd.add(b); next.set(b, a); }
+  }
+  const add = [];
+  const done = new Set(odd); // un point où plusieurs bords se croisent : on n'y touche pas
+  for (const start of next.keys()) {
+    if (done.has(start)) continue;
+    const loop = [start];
+    done.add(start);
+    let cur = next.get(start), ok = false;
+    while (cur !== undefined && loop.length < 40) {
+      if (cur === start) { ok = true; break; }
+      if (done.has(cur)) break;
+      loop.push(cur); done.add(cur);
+      cur = next.get(cur);
+    }
+    if (!ok || loop.length < 3) continue;
+    const pts = loop.map((k) => P.get(k));
+    let size = 0;
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) size = Math.max(size, Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1], pts[i][2] - pts[j][2]));
+    if (size > PATCH) continue;
+    for (let i = 1; i < pts.length - 1; i++) add.push(...pts[0], ...pts[i], ...pts[i + 1]);
+  }
+  if (!add.length) return tris;
+  const out = new Float32Array(tris.length + add.length);
+  out.set(tris); out.set(add, tris.length);
+  return out;
+}
+
 // recoupe + nettoyage, répétés tant que le nettoyage change quelque chose
 function settle(tris, tol) {
   for (let k = 0; k < 4; k++) {
@@ -201,6 +252,12 @@ export function healReport(input, { deadline = 45000, onProgress } = {}) {
     tris = settle(weldOpen(tris, V), 1.5 * WELD);
     V = openVertices(tris);
     if (V.size < best.open) { best = { tris, open: V.size }; stuck = 0; } else if (++stuck >= (tris.length > 180000 ? 2 : 8)) break; // sans progrès : on s'arrête vite sur un gros maillage : on s'arrête
+  }
+  if (best.open > 0) {
+    // Fentes minuscules restantes : on les bouche (sans jamais faire pire)
+    const p = settle(patchSmallHoles(best.tris), TOL);
+    const n = openVertices(p).size;
+    if (n < best.open) best = { tris: p, open: n };
   }
   tris = best.tris; V = { size: best.open };
   return { tris, open: V.size };

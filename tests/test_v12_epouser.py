@@ -38,7 +38,7 @@ async def main():
         ok['pos_inchangee']= await pg.evaluate("JSON.stringify(window.__etabli.state.project.objects[1].pos)")=="[0,0,40.5]"
         bb=await pg.evaluate("window.__etabli.state.resultBox"); ok['piece_41']= abs(bb['max'][2]-41)<0.05
         await pg.evaluate("window.__etabli.select('t')"); await pg.click(".tab[data-tab='dims']"); await pg.wait_for_timeout(300)
-        ok['case_cochee']= await pg.locator("#dims-form label.check", has_text="Épouser la surface").locator("input").is_checked()
+        ok['case_cochee']= await pg.locator("#dims-form label.field", has_text="Suivre la surface").locator("select").input_value()=='wrap'
         await pg.screenshot(path=f"{O}/v12_relief.png")
         # Export : la pièce d'un bloc reste étanche (arêtes ouvertes après réparation)
         await pg.evaluate("window.__etabli.change(p=>{p.objects[1].part=0})"); await wait()

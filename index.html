@@ -60,6 +60,9 @@
       <p class="hint small">Le jeu de départ des <b>nouvelles pièces</b> : l'espace laissé pour que les pièces s'emboîtent (réglable ensuite pour chaque pièce). Dépend de ton imprimante : fais un test de 0,1 à 0,4 mm.</p>
       <div class="row-line"><span>Jeu par défaut</span><div class="num"><input id="jeu-default" inputmode="decimal" aria-label="Jeu par défaut"></div><span class="unit">mm</span></div>
 
+      <h3>Aimantation</h3>
+      <label class="check"><input type="checkbox" id="snap-setting" checked><span>Quand je glisse une forme au doigt, l'accrocher aux bords et aux centres des autres formes</span></label>
+
       <h3>Polices ajoutées</h3>
       <p class="hint small">Télécharge une police (fichier <b>.ttf</b>, <b>.otf</b> ou <b>.woff</b>, par exemple sur Google Fonts ou dafont), puis importe-la ici. Elle apparaîtra dans la liste des polices des textes. Elle reste dans ce téléphone et marche hors ligne.</p>
       <div id="font-list"></div>
@@ -160,6 +163,9 @@
       </div>
       <input type="file" id="file-add" hidden>
 
+      <h3>Mes outils</h3>
+      <p class="hint small" id="my-tools-empty">Tes propres outils : fais un <b>groupe</b> de formes (onglet Cotes, bloc Groupe), puis touche « ★ Enregistrer ce groupe dans Mes outils ». Il sera ici, dans tous tes projets.</p>
+      <div class="toolbox kits" id="my-tools"></div>
       <h3>Outils tout faits</h3>
       <p class="hint small">Les modèles, à ajouter à <b>ta pièce</b> (même un fichier importé) : touche un outil, puis la face où le poser. Ses réglages sont ensuite dans l'onglet <b>Cotes</b>.</p>
       <div class="toolbox kits" id="tool-kits"></div>

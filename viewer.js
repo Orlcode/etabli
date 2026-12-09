@@ -110,6 +110,8 @@ export class Viewer {
     this.ghostBuf = gl.createBuffer();
     this.ghostNorBuf = gl.createBuffer();
     this.ghostCount = 0;
+    this.guideBuf = gl.createBuffer(); // lignes d'aimantation (pendant un glisser)
+    this.guideCount = 0;
     this.clip = [0, 0, 0, 0]; // vue en coupe : plan (normale, distance), [0,0,0,0] = sans coupe
     this.xray = false; // vue « en transparence » : on voit à travers la pièce
     this.hidden = []; // formes cachées montrées en transparence (ex. les formes qui creusent)
@@ -186,6 +188,17 @@ export class Viewer {
   }
 
   setXray(on) { this.xray = !!on; this.requestRender(); }
+
+  // Lignes de repère (aimantation) : liste de segments [x1,y1,z1, x2,y2,z2, …], ou null
+  setGuides(pts) {
+    const gl = this.gl;
+    this.guideCount = pts && pts.length ? pts.length / 3 : 0;
+    if (this.guideCount) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.guideBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pts), gl.DYNAMIC_DRAW);
+    }
+    this.requestRender();
+  }
 
   // Vue en coupe : axis = 0/1/2 (X/Y/Z), at = position du plan, flip = garder l'autre côté ; null = sans coupe
   setClip(c) {
@@ -367,6 +380,18 @@ export class Viewer {
       gl.disable(gl.BLEND);
       gl.enable(gl.DEPTH_TEST);
       gl.disableVertexAttribArray(an);
+    }
+    // 4) Lignes d'aimantation, par-dessus tout
+    if (this.guideCount) {
+      gl.useProgram(this.lineProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.lineProg, 'uMVP'), false, mvp);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.guideBuf);
+      gl.enableVertexAttribArray(lp);
+      gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+      gl.uniform4fv(lc, [1, 0.84, 0.2, 1]);
+      gl.disable(gl.DEPTH_TEST);
+      gl.drawArrays(gl.LINES, 0, this.guideCount);
+      gl.enable(gl.DEPTH_TEST);
     }
     // Les boutons posés sur la vue (ex. la corbeille) suivent la caméra
     this.onRender?.();
