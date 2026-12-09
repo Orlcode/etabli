@@ -30,7 +30,7 @@ import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 
-export const VERSION = '0.12.0';
+export const VERSION = '0.13.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -316,6 +316,7 @@ function openEditor(project, selectId) {
   state.measuring = false;
   state.flatting = false;
   state.sticking = null;
+  if (state.section) setSection(false);
   state.placing = null;
   state.flatPick = null;
   $('#flat-btn').classList.remove('active');
@@ -1320,6 +1321,7 @@ function onResult({ id, parts, tris: unionTris, healed, open, progress, error })
   state.resultBox = tris.length ? b : null;
   viewer.setMeshes(state.parts.map((p) => ({ tris: p.tris, color: partColor(p.part) })), b);
   if (state.xray) updateHiddenShapes();
+  if (state.section) applySection();
 
   const plate = state.settings.plate;
   let warn = '';
@@ -2499,8 +2501,10 @@ function stickSection(o) {
       el('button', { textContent: '⟲ 15°', onclick: () => spinOnFace(o, 15) }),
       el('button', { textContent: '⟳ 15°', onclick: () => spinOnFace(o, -15) }),
       el('button', { textContent: '⟳ 90°', onclick: () => spinOnFace(o, -90) })));
+    sec.append(el('button', { class: 'ghost-btn', textContent: '⊕ Centrer sur la face', onclick: () => centerOnFace(o) }));
     sec.append(el('button', { class: 'ghost-btn', textContent: '↥ Décoller (remettre la forme droite)', onclick: () => unstick(o) }));
   } else {
+    sec.append(el('button', { class: 'ghost-btn', textContent: '⊕ Centrer sur la face du dessous', onclick: () => centerOnFace(o) }));
     sec.append(el('p', { class: 'hint small', textContent: 'Touche ensuite la face d\'une autre forme (même un fichier importé) : la forme s\'y pose à plat, dans le bon sens, et s\'y colle. Un trou ou une gravure s\'enfonce dans la face.' }));
   }
   return sec;
@@ -2635,6 +2639,95 @@ function toolSection(o) {
     change((p) => { for (const m of p.objects) if (m.tool?.id === id) delete m.tool; });
   } }));
   return sec;
+}
+
+
+// =====================================================================
+//  VUE EN COUPE (v0.13) : un plan tranche la vue pour voir l'intérieur
+// ---------------------------------------------------------------------
+//  Rien n'est modifié dans la pièce : seule la vue est coupée (la puce
+//  graphique n'affiche pas ce qui est d'un côté du plan). L'intérieur de
+//  la matière apparaît en rouge sombre.
+// =====================================================================
+function setSection(on) {
+  state.section = on ? { axis: 2, flip: false, auto: true } : null;
+  $('#section-btn').classList.toggle('active', !!on);
+  $('#section-card').hidden = !on;
+  if (on) {
+    $('#section-range').value = 500;
+    for (const x of $$('#section-axis [data-axis]')) x.classList.toggle('on', x.dataset.axis === '2');
+  }
+  applySection();
+}
+
+function applySection() {
+  const s = state.section;
+  if (!s) { viewer.setClip(null); return; }
+  const b = state.resultBox || { min: [-50, -50, 0], max: [50, 50, 50] };
+  const t = +$('#section-range').value / 1000;
+  const at = b.min[s.axis] + (b.max[s.axis] - b.min[s.axis]) * t;
+  s.at = at;
+  // Au départ, on enlève le côté tourné vers toi : on voit dedans
+  if (s.auto) { s.flip = viewer.eye()[s.axis] < at; s.auto = false; }
+  viewer.setClip({ axis: s.axis, at, flip: s.flip });
+  $('#section-val').textContent = `${'XYZ'[s.axis]} = ${fmt(round2(at))} mm`;
+}
+
+// =====================================================================
+//  CENTRER SUR LA FACE (v0.13) : une forme collée va au milieu de sa face
+// =====================================================================
+function centerOnFace(o) {
+  const p = state.project, objs = stickMembers(p, o);
+  const why = canTurn(objs);
+  if (why) return toast(why, true, 6000);
+  const n = unit(o.up || [0, 0, 1]);
+  let plan;
+  try { plan = stickPlan(objs, [0, 0, 0], n); } catch (e) { return toast(e.message, true); }
+  // Le point collé, puis la face juste dessous (sur les autres formes)
+  const skip = new Set(objs.map((m) => m.id));
+  const A = plan.A;
+  const from = A.map((v, k) => v + n[k] * 2);
+  const back = n.map((v) => -v);
+  const hitOn = (origin) => {
+    let best = Infinity, hit = null;
+    for (const t of p.objects) {
+      if (t.mode !== 'add' || skip.has(t.id)) continue;
+      let tris; try { tris = allTris(t); } catch { continue; }
+      const r = rayPick(origin, back, tris);
+      if (r.i >= 0 && r.t < best) { best = r.t; hit = { t, tris, i: r.i, point: origin.map((v, k) => v + back[k] * r.t) }; }
+    }
+    return hit;
+  };
+  const h = hitOn(from);
+  if (!h) return toast('Pas de face trouvée sous la forme : colle-la d\'abord sur une face (🧲).', true, 5000);
+  // La face entière (triangles voisins dans le même plan, ou la même surface courbe)
+  let region = [h.i];
+  try {
+    const r = analyze(h.tris, h.i, h.point);
+    if (r.kind === 'plane') { const m = triNormal(h.tris, h.i); region = r.region.filter((j) => { const q = triNormal(h.tris, j); return q[0] * m[0] + q[1] * m[1] + q[2] * m[2] > 0.999; }); }
+    else region = r.region;
+  } catch { /* face réduite au triangle */ }
+  // Milieu de la face (moyenne pondérée par la surface des triangles)
+  const c = [0, 0, 0];
+  let area = 0;
+  for (const j of region) {
+    const k = j * 9, t = h.tris;
+    const u = [t[k + 3] - t[k], t[k + 4] - t[k + 1], t[k + 5] - t[k + 2]], v = [t[k + 6] - t[k], t[k + 7] - t[k + 1], t[k + 8] - t[k + 2]];
+    const a = Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+    for (let q = 0; q < 3; q++) c[q] += a * (t[k + q] + t[k + 3 + q] + t[k + 6 + q]) / 3;
+    area += a;
+  }
+  if (!area) return;
+  const mid = c.map((v) => v / area);
+  // Sur une surface courbe, le milieu est dans la matière : on revient sur la surface
+  const size = Math.hypot(...[0, 1, 2].map((k) => (state.resultBox ? state.resultBox.size[k] : 100)));
+  const g = hitOn(mid.map((v, k) => v + n[k] * size));
+  const P = g && region.includes(g.i) && g.t === h.t ? g.point : mid;
+  const nn = g && g.t === h.t ? triNormal(g.tris, g.i) : n;
+  let plan2;
+  try { plan2 = stickPlan(objs, P, nn); } catch (e) { return toast(e.message, true); }
+  change((pr) => storeStuck(pr, plan2, nn));
+  toast(`« ${o.group || o.name} » centrée sur la face de « ${h.t.name} ».`);
 }
 
 // =====================================================================
@@ -2875,6 +2968,17 @@ function bindUI() {
   $('#flat-all').addEventListener('click', () => layFlat('all'));
   $('#flat-one').addEventListener('click', () => layFlat('one'));
   $('#flat-close').addEventListener('click', () => setFlatting(false));
+  $('#views-btn').addEventListener('click', () => { const b = $('#views-bar'); b.hidden = !b.hidden; $('#views-btn').classList.toggle('active', !b.hidden); });
+  for (const b of $$('[data-view]')) b.addEventListener('click', () => { viewer.setView(b.dataset.view); $('#views-bar').hidden = true; $('#views-btn').classList.remove('active'); });
+  $('#section-btn').addEventListener('click', () => setSection(!state.section));
+  $('#section-close').addEventListener('click', () => setSection(false));
+  $('#section-flip').addEventListener('click', () => { state.section.flip = !state.section.flip; applySection(); });
+  $('#section-range').addEventListener('input', applySection);
+  for (const b of $$('#section-axis [data-axis]')) b.addEventListener('click', () => {
+    state.section.axis = +b.dataset.axis; $('#section-range').value = 500; state.section.auto = true;
+    for (const x of $$('#section-axis [data-axis]')) x.classList.toggle('on', x === b);
+    applySection();
+  });
 
   // Poignée pour régler la taille de la vue 3D / du panneau de commandes
   const editor = $('#editor');
@@ -2997,4 +3101,4 @@ async function start() {
 start();
 
 // Accès pour les tests automatiques
-window.__etabli = { shapeOf, insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };
+window.__etabli = { setSection, applySection, centerOnFace, shapeOf, insertTool, rebuildTool, startSticking, stickAt, surfaceAt, spinOnFace, unstick, setXray, setFlatting, flatAt, layFlat, faceAt, turnObjects, healTris, get viewer() { return viewer; }, quickDelete, placeQuickDel, fillHere, newFromTemplate, startPlacing, placeAt, dragStart, dragMove, dragEnd, computeUnion, state, addShape, setParam, change, exportAs, select, pickAt, measureAt, setMeasuring, plugHole };

@@ -52,13 +52,19 @@ function mul4(a, b) {
 // chaque sommet (position) et chaque pixel (couleur + éclairage).
 const MESH_VS = `
 attribute vec3 aPos; attribute vec3 aNor;
-uniform mat4 uMVP; varying vec3 vNor;
-void main(){ vNor = aNor; gl_Position = uMVP * vec4(aPos, 1.0); }`;
+uniform mat4 uMVP; varying vec3 vNor; varying vec3 vPos;
+void main(){ vNor = aNor; vPos = aPos; gl_Position = uMVP * vec4(aPos, 1.0); }`;
 
 const MESH_FS = `
 precision mediump float;
-varying vec3 vNor; uniform vec3 uColor; uniform vec3 uLight; uniform float uAlpha;
+varying vec3 vNor; varying vec3 vPos; uniform vec3 uColor; uniform vec3 uLight; uniform float uAlpha;
+uniform vec4 uClip; // vue en coupe : on efface ce qui est du côté « dot(n, p) > d »
 void main(){
+  if (uClip.x != 0.0 || uClip.y != 0.0 || uClip.z != 0.0) {
+    if (dot(uClip.xyz, vPos) > uClip.w) discard;
+    // L'intérieur de la pièce (faces vues de dos) apparaît en rouge sombre
+    if (!gl_FrontFacing) { gl_FragColor = vec4(0.55, 0.16, 0.14, uAlpha); return; }
+  }
   vec3 n = normalize(vNor);
   if (!gl_FrontFacing) n = -n;
   float key  = max(dot(n, normalize(uLight)), 0.0);
@@ -104,6 +110,7 @@ export class Viewer {
     this.ghostBuf = gl.createBuffer();
     this.ghostNorBuf = gl.createBuffer();
     this.ghostCount = 0;
+    this.clip = [0, 0, 0, 0]; // vue en coupe : plan (normale, distance), [0,0,0,0] = sans coupe
     this.xray = false; // vue « en transparence » : on voit à travers la pièce
     this.hidden = []; // formes cachées montrées en transparence (ex. les formes qui creusent)
     this.ghostColor = [0.3, 0.6, 1];
@@ -179,6 +186,22 @@ export class Viewer {
   }
 
   setXray(on) { this.xray = !!on; this.requestRender(); }
+
+  // Vue en coupe : axis = 0/1/2 (X/Y/Z), at = position du plan, flip = garder l'autre côté ; null = sans coupe
+  setClip(c) {
+    if (!c) this.clip = [0, 0, 0, 0];
+    else { const s = c.flip ? -1 : 1; const n = [0, 0, 0]; n[c.axis] = s; this.clip = [...n, s * c.at]; }
+    this.requestRender();
+  }
+
+  // Vues toutes faites : dessus, dessous, face, arrière, gauche, droite, 3d
+  setView(name) {
+    const V = { '3d': [-Math.PI / 2 + 0.6, 0.55], dessus: [-Math.PI / 2, 1.5703], dessous: [-Math.PI / 2, -1.5703], face: [-Math.PI / 2, 0], arriere: [Math.PI / 2, 0], gauche: [Math.PI, 0], droite: [0, 0] }[name];
+    if (!V) return;
+    this.frame();
+    [this.theta, this.phi] = V;
+    this.requestRender();
+  }
 
   setMesh(pos, b) { this.setMeshes([{ tris: pos, color: this.color }], b); }
 
@@ -291,6 +314,7 @@ export class Viewer {
     // La lumière principale vient de la caméra, un peu au-dessus
     gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uLight'), [eye[0] - this.target[0], eye[1] - this.target[1], eye[2] - this.target[2] + this.dist * 0.5]);
     const uAlpha = gl.getUniformLocation(this.meshProg, 'uAlpha');
+    gl.uniform4fv(gl.getUniformLocation(this.meshProg, 'uClip'), this.clip);
     const drawList = (list, color) => {
       for (const m of list) {
         gl.uniform3fv(gl.getUniformLocation(this.meshProg, 'uColor'), color || m.color);
@@ -363,16 +387,18 @@ export class Viewer {
 
   // Petite image de la vue, pour la liste des projets
   thumbnail(size = 160) {
-    const xr = this.xray;
+    const xr = this.xray, cl = this.clip;
     this.xray = false; // la vignette montre toujours la pièce pleine
+    this.clip = [0, 0, 0, 0];
     this.render();
     this.xray = xr;
+    this.clip = cl;
     const t = document.createElement('canvas');
     t.width = t.height = size;
     const ctx = t.getContext('2d');
     const c = this.canvas, s = Math.min(c.width, c.height);
     ctx.drawImage(c, (c.width - s) / 2, (c.height - s) / 2, s, s, 0, 0, size, size);
-    if (xr) this.requestRender();
+    if (xr || cl.some((v) => v)) this.requestRender();
     return t.toDataURL('image/jpeg', 0.75);
   }
 
@@ -435,7 +461,7 @@ export class Viewer {
         this.pan(dx, dy);
       } else {
         this.theta -= dx * 0.008;
-        this.phi = Math.max(-1.5, Math.min(1.5, this.phi + dy * 0.008));
+        this.phi = Math.max(-1.5703, Math.min(1.5703, this.phi + dy * 0.008));
         this.requestRender();
       }
       last = now;

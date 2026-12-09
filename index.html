@@ -87,6 +87,11 @@
     <button class="view-btn second" id="measure-btn" aria-label="Mesurer">📏</button>
     <button class="view-btn third" id="xray-btn" aria-label="Voir en transparence" title="Voir tout le projet en transparence">👁</button>
     <button class="view-btn fourth" id="flat-btn" aria-label="Poser à plat sur une face" title="Poser à plat : touche la face qui doit aller sur le plateau">⤓</button>
+    <button class="view-btn fifth" id="views-btn" aria-label="Vues rapides" title="Vues rapides : dessus, face, côté…">🧭</button>
+    <button class="view-btn sixth" id="section-btn" aria-label="Vue en coupe" title="Vue en coupe : trancher la vue pour voir l'intérieur">✂</button>
+    <div class="views-bar" id="views-bar" hidden>
+      <button data-view="3d">3D</button><button data-view="dessus">Dessus</button><button data-view="face">Face</button><button data-view="droite">Droite</button><button data-view="gauche">Gauche</button><button data-view="arriere">Arrière</button><button data-view="dessous">Dessous</button>
+    </div>
     <button class="quick-del" id="quick-del" aria-label="Supprimer la forme choisie" title="Supprimer cette forme" hidden>🗑</button>
     <div class="measure-card" id="measure-card" hidden>
       <div id="measure-text"></div>
@@ -94,6 +99,17 @@
         <button id="plug-btn" class="primary small" hidden>Boucher ce trou</button>
         <button id="fill-btn" class="primary small" hidden>Remplir cette zone</button>
         <button id="measure-close" class="ghost-small">Terminer</button>
+      </div>
+    </div>
+    <div class="measure-card section-card" id="section-card" hidden>
+      <div class="section-row"><b>Coupe</b>
+        <span class="seg mini-seg" id="section-axis"><button data-axis="0">X</button><button data-axis="1">Y</button><button data-axis="2" class="on">Z</button></span>
+        <span id="section-val" class="m-sub"></span>
+      </div>
+      <div class="section-row">
+        <input type="range" id="section-range" min="0" max="1000" value="500" aria-label="Position de la coupe">
+        <button id="section-flip" class="ghost-small" aria-label="Garder l'autre côté" title="Garder l'autre côté">⇅</button>
+        <button id="section-close" class="ghost-small" aria-label="Terminer la coupe" title="Terminer">✕</button>
       </div>
     </div>
     <div class="measure-card" id="flat-card" hidden>

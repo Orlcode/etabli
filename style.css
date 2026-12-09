@@ -189,6 +189,19 @@ h3 small { font-weight: 400; }
 .view-btn.second { top: 66px; font-size: 20px; }
 .view-btn.third { top: 122px; font-size: 20px; }
 .view-btn.fourth { top: 178px; font-size: 22px; }
+.view-btn.fifth { top: 234px; font-size: 20px; }
+.view-btn.sixth { top: 290px; font-size: 20px; }
+/* Vues rapides : une rangée de boutons en haut de la vue */
+.views-bar { position: absolute; left: 8px; right: 62px; top: 52px; display: flex; flex-wrap: wrap; gap: 6px; }
+.views-bar button { min-height: 36px; padding: 0 10px; border-radius: 18px; border: 1px solid var(--line); background: rgba(20,22,25,.9); font-size: 14px; }
+/* Vue en coupe */
+.section-row { display: flex; align-items: center; gap: 10px; }
+.mini-seg { display: inline-flex; gap: 4px; }
+.mini-seg button { min-width: 40px; min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
+.mini-seg button.on { background: var(--accent); color: #111; }
+#section-range { flex: 1; min-width: 0; margin: 8px 0; accent-color: var(--accent); }
+.measure-card.section-card { right: 62px; padding: 6px 10px; }
+.section-card .ghost-small { min-width: 40px; padding: 0 8px; }
 /* Corbeille rapide : suit la forme choisie dans la vue 3D (position réglée par app.js) */
 .quick-del { position: absolute; left: 0; top: 0; width: 44px; height: 44px; border-radius: 50%; border: 2px solid #fff;
   background: var(--danger); color: #fff; font-size: 20px; line-height: 1; box-shadow: 0 2px 8px rgba(0,0,0,.5); will-change: transform; }
