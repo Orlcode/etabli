@@ -67,7 +67,7 @@ function buildIncruste(v) {
     const f = { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic };
     out.push({ key: 'creux', type: 'text', name: 'Creux des lettres', mode: 'sub', useJeu: false, part: 0, p: { S, H: hh, G: jeu }, f, pos: [0, 0, r2(base - depth + hh / 2)] });
     const th = textShapes(v.txt, v.font, S, v.bold, 0, v.italic).height;
-    out.push({ key: 'lettres', apart: true, type: 'text', name: 'Lettres à coller', mode: 'add', part: v.c3, p: { S, H: tl, G: 0 }, f, pos: [0, r2(-(v.W / 2 + space + th / 2)), r2(tl / 2)] });
+    out.push({ key: 'lettres', apart: true, type: 'text', name: 'Lettres à coller', mode: 'add', part: v.c3, p: { S, H: tl, G: 0 }, f, pos: v.nest ? [0, 0, r2(base - depth + tl / 2)] : [0, r2(-(v.W / 2 + space + th / 2)), r2(tl / 2)] });
   }
   return out;
 }
@@ -95,6 +95,7 @@ export const TEMPLATES = {
       { k: 'depth', label: 'Profondeur du creux', def: 0.75, step: 0.25, help: 'De combien les lettres s\'enfoncent dans la plaque : le guide de collage. Doit rester plus petit que l\'épaisseur du fond.', when: (v) => v.style === 'incruste' },
       { k: 'jeu', label: 'Jeu autour des lettres', def: 0.2, step: 0.05, help: 'Le creux est plus grand que la lettre de ce nombre de mm de chaque côté, pour qu\'elle rentre malgré l\'imprécision de l\'impression. 0 = creux juste à la taille.', when: (v) => v.style === 'incruste' },
       { k: 'tl', label: 'Épaisseur des lettres à coller', def: 0.55, step: 0.1, help: 'Un peu moins que la profondeur du creux : la lettre collée reste légèrement en retrait.', when: (v) => v.style === 'incruste' },
+      { k: 'nest', label: 'Lettres emboîtées dans leur creux (aperçu)', kind: 'bool', def: false, help: 'Coche pour voir l\'assemblage : les lettres sont posées au fond de leur creux. Décoche pour les avoir à côté de la plaque, prêtes à imprimer. Dans les deux cas ce sont des pièces séparées (une couleur chacune).', when: (v) => v.style === 'incruste' },
       { k: 'space', label: 'Écart plaque / lettres à coller', def: 10, step: 1, help: 'Distance entre la plaque et la rangée de lettres à imprimer à part.', when: (v) => v.style === 'incruste' },
       { k: 'wave', label: 'Taille des vagues', def: 6, step: 1, help: 'Longueur d\'une vague (forme festonnée).' },
       { k: 'r', label: 'Arrondi des coins', def: 6, step: 1 },

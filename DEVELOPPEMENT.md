@@ -151,6 +151,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.16.3 | **Esquisse sur une nouvelle pièce** : ajouter une esquisse ou une révolution quand la pièce ne contient que le pavé de départ jamais modifié (`isStarterBox`) le **remplace** (avant, l'esquisse par défaut 40 × 20 × 10 était exactement cachée dans ce pavé) ; ↶ le remet. Dans Cotes, le **dessin passe en premier** (sous le nom) et la liste défile jusqu'à lui. Trou, cylindre… gardent le pavé. Test : `tests/test_v163_esquisse_depart.py`. |
 | 0.16.4 | **Plaque prénom : réglages à part** — « Épaisseur du contour » (`ch`, 0 = auto : hauteur des lettres en relief ou du fond en creux) et « Taille de la police » (`fs`, 0 = auto : la plus grande qui tient). |
 | 0.16.5 | **Pavé de départ remplacé** aussi par un **outil tout fait** (plaque prénom, boîte…), un de **Mes outils** ou un **fichier importé** dans la Mallette, quand la pièce ne contient que ce pavé jamais modifié (`onlyStarter`) et que l'outil ajoute de la matière ; ↶ le remet. Pavé modifié, trou, cylindre… : le pavé reste. Test : `tests/test_v165_depart_remplace.py`. |
+| 0.16.6 | **Plaque prénom en creux : option « Lettres emboîtées dans leur creux (aperçu) »** (`nest`) : les lettres se posent au fond du creux pour voir l'assemblage (contour épais, fond fin) ; décochée, elles restent à côté pour l'impression. Pièces toujours séparées. |
 
 ## Idées en attente (proposées, pas encore faites)
 
