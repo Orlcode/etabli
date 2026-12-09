@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.1';
+export const VERSION = '0.16.2';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -2056,15 +2056,20 @@ function templateProblem(objs) {
   return null;
 }
 
-function detachTemplate() {
-  if (!confirm('Détacher le modèle ? Les formes deviennent modifiables une par une, mais l\'onglet Modèle disparaît.')) return;
+// keepId : forme à garder choisie après le détachement (ex. celle qu'on voulait glisser)
+function detachTemplate(keepId = null, question = 'Détacher le modèle ? Les formes deviennent modifiables une par une, mais l\'onglet Modèle disparaît.') {
+  if (typeof keepId !== 'string') keepId = null; // appelé par un bouton : reçoit l'événement
+  if (!confirm(question)) return false;
+  let newId = null;
   change((p) => {
     delete p.template;
-    p.objects = p.objects.map((o) => { const c = { ...o, id: uid() }; delete c.tpl; delete c.key; return c; });
+    p.objects = p.objects.map((o) => { const c = { ...o, id: uid() }; if (o.id === keepId) newId = c.id; delete c.tpl; delete c.key; return c; });
   });
-  state.selected = null;
-  selectTab('tools');
+  state.selected = newId;
+  if (!newId) selectTab('tools');
+  else if ($('.tab.active')?.dataset.tab === 'model') selectTab('dims');
   refreshAll();
+  return true;
 }
 const normAngle = (a) => { let r = ((a % 360) + 360) % 360; if (r > 180) r -= 360; return round2(r); };
 
@@ -2326,11 +2331,17 @@ const snap = (v) => Math.round(v / SNAP) * SNAP;
 
 function dragStart(x, y) {
   const o = selected();
-  if (!o || o.tpl || state.measuring || state.placing || state.flatting || state.sticking) return false;
+  if (!o || state.measuring || state.placing || state.flatting || state.sticking) return false;
   const { origin, dir } = viewer.pickRay(x, y);
   let t = Infinity;
   try { t = rayHit(origin, dir, allTris(o)); } catch { /* forme invalide */ } // toutes les copies (répétition)
   if (!Number.isFinite(t)) return false; // le doigt n'est pas sur la forme : la vue tourne
+  if (o.tpl) {
+    // Forme d'un modèle : elle suit les réglages du modèle. On propose de la
+    // détacher dès que le doigt glisse vraiment (un simple appui ne demande rien).
+    state.drag = { ask: o.id, name: o.name };
+    return true;
+  }
   const hit = [0, 1, 2].map((k) => origin[k] + dir[k] * t);
   // Aimantation : les boîtes des autres formes (et de la pièce), prises une fois au début
   let box0 = null, refs = [];
@@ -2352,6 +2363,15 @@ function dragStart(x, y) {
 function dragMove(x, y) {
   const d = state.drag;
   if (!d) return;
+  if (d.ask) {
+    if (d.asked) return;
+    d.asked = true;
+    setTimeout(() => {
+      if (detachTemplate(d.ask, `« ${d.name} » suit les réglages du modèle. Détacher le modèle pour déplacer les formes au doigt ?\n(L'onglet Modèle disparaît ; ↶ pour revenir en arrière.)`))
+        toast('Formes détachées : tu peux maintenant la glisser au doigt.');
+    }, 0);
+    return;
+  }
   if (d.stuck) return slideOnSurface(d, x, y);
   const { origin, dir } = viewer.pickRay(x, y);
   if (Math.abs(dir[2]) < 1e-4) return;
