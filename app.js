@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.6';
+export const VERSION = '0.16.7';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -3333,6 +3333,13 @@ async function exportAs(kind) {
       // 3MF : une pièce par couleur (le trancheur peut donner un filament à chacune)
       const h = await healTris(state.parts.map((p) => p.tris));
       state.lastOpen = h.open;
+      // les lettres à coller emboîtées (aperçu) flotteraient au-dessus du plateau : on les repose à plat pour l'impression
+      state.parts.forEach((p, i) => {
+        if (p.body !== 'lettres') return;
+        const a = h.arrays[i]; let mz = Infinity;
+        for (let k = 2; k < a.length; k += 3) mz = Math.min(mz, a[k]);
+        if (mz > 0.01 && mz < Infinity) { h.arrays[i] = a.map((x, k) => (k % 3 === 2 ? x - mz : x)); }
+      });
       blob = write3MF(state.parts.map((p, i) => ({ name: `${partName(p.part)}${p.body ? ` (${p.body})` : ''}`, tris: h.arrays[i], color: partHex(p.part) })), name);
     }
     download(blob, `${name}.${kind}`);

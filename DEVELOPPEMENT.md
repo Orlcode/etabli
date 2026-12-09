@@ -152,6 +152,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.16.4 | **Plaque prénom : réglages à part** — « Épaisseur du contour » (`ch`, 0 = auto : hauteur des lettres en relief ou du fond en creux) et « Taille de la police » (`fs`, 0 = auto : la plus grande qui tient). |
 | 0.16.5 | **Pavé de départ remplacé** aussi par un **outil tout fait** (plaque prénom, boîte…), un de **Mes outils** ou un **fichier importé** dans la Mallette, quand la pièce ne contient que ce pavé jamais modifié (`onlyStarter`) et que l'outil ajoute de la matière ; ↶ le remet. Pavé modifié, trou, cylindre… : le pavé reste. Test : `tests/test_v165_depart_remplace.py`. |
 | 0.16.6 | **Plaque prénom en creux : option « Lettres emboîtées dans leur creux (aperçu) »** (`nest`) : les lettres se posent au fond du creux pour voir l'assemblage (contour épais, fond fin) ; décochée, elles restent à côté pour l'impression. Pièces toujours séparées. |
+| 0.16.7 | **3MF : les lettres à coller emboîtées sont reposées à plat (z = 0)** à l'export, sinon le trancheur signale une couche initiale vide. |
 
 ## Idées en attente (proposées, pas encore faites)
 
