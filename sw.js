@@ -10,7 +10,7 @@
 //  version et effacera l'ancienne copie.
 // =====================================================================
 
-const VERSION = 'etabli-v0.16.2';
+const VERSION = 'etabli-v0.16.3';
 const FILES = [
   './',
   './index.html',

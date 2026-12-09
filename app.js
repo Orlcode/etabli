@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.2';
+export const VERSION = '0.16.3';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -1670,6 +1670,12 @@ function objIcon(o, span) {
 
 // v0.16 : blocs de l'onglet Cotes repliables (un petit point orange = réglage en service)
 function foldDims(form, o) {
+  // Esquisse : le dessin vient en premier, juste sous le nom (pas besoin de faire défiler)
+  if (o.type === 'sketch') {
+    const draw = [...form.querySelectorAll(':scope > .section')].find((s) => /^(Dessin du contour|Profil à faire tourner)/.test(s.querySelector(':scope > h4')?.firstChild?.textContent || ''));
+    const anchor = form.querySelector(':scope > .help-line') || form.querySelector(':scope > .seg');
+    if (draw && anchor) anchor.after(draw);
+  }
   for (const sec of form.querySelectorAll(':scope > .section')) {
     const t = sec.querySelector(':scope > label.check > span, :scope > label.field > span, :scope > .row-line > span')?.firstChild?.textContent || '';
     if (t.startsWith('Remplissage')) titleSection(sec, 'Remplissage');
@@ -2096,9 +2102,26 @@ function setParam(id, k, v, path) {
 
 function addShape(kind) {
   const p = state.project;
-  const obj = makeObject(kind, p);
-  change((pr) => pr.objects.push(obj));
+  // Une esquisse (ou une révolution) fabrique sa propre forme : si la pièce ne
+  // contient encore que le pavé de départ, jamais modifié, il est remplacé
+  // (sinon il cache l'esquisse, posée au même endroit).
+  const starter = (kind === 'sketch' || kind === 'revolve') && p.objects.length === 1 && isStarterBox(p.objects[0]);
+  const obj = makeObject(kind, starter ? { ...p, objects: [] } : p);
+  change((pr) => { if (starter) pr.objects = []; pr.objects.push(obj); });
   select(obj.id, true);
+  $('.panels').scrollTop = 0; // nouvelle forme : ses réglages depuis le haut
+  // Esquisse : on fait défiler jusqu'au dessin, prêt à toucher
+  if (obj.type === 'sketch') $('#dims-form .sketch-canvas')?.closest('.section')?.scrollIntoView({ block: 'start' });
+  if (starter) toast('Le pavé de départ est remplacé par ton esquisse. ↶ pour le remettre.');
+}
+
+// Le pavé mis d'office dans une nouvelle pièce, tel quel (aucune cote changée) ?
+function isStarterBox(o) {
+  if (!o || o.type !== 'box') return false;
+  const canon = (x) => (Array.isArray(x) ? `[${x.map(canon).join(',')}]`
+    : x && typeof x === 'object' ? `{${Object.keys(x).filter((k) => k !== 'id' && k !== 'name').sort().map((k) => `${k}:${canon(x[k])}`).join(',')}}`
+      : JSON.stringify(x));
+  return canon(o) === canon(makeObject('box', blankProject('')));
 }
 
 function duplicate() {
