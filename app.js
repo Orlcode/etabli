@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.4';
+export const VERSION = '0.16.5';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -2105,7 +2105,7 @@ function addShape(kind) {
   // Une esquisse (ou une révolution) fabrique sa propre forme : si la pièce ne
   // contient encore que le pavé de départ, jamais modifié, il est remplacé
   // (sinon il cache l'esquisse, posée au même endroit).
-  const starter = (kind === 'sketch' || kind === 'revolve') && p.objects.length === 1 && isStarterBox(p.objects[0]);
+  const starter = (kind === 'sketch' || kind === 'revolve') && onlyStarter(p);
   const obj = makeObject(kind, starter ? { ...p, objects: [] } : p);
   change((pr) => { if (starter) pr.objects = []; pr.objects.push(obj); });
   select(obj.id, true);
@@ -2114,6 +2114,13 @@ function addShape(kind) {
   if (obj.type === 'sketch') $('#dims-form .sketch-canvas')?.closest('.section')?.scrollIntoView({ block: 'start' });
   if (starter) toast('Le pavé de départ est remplacé par ton esquisse. ↶ pour le remettre.');
 }
+
+// La pièce ne contient que le pavé de départ, jamais modifié ? Alors un outil,
+// un modèle ou un fichier qui ajoute de la matière le remplace (v0.16.5).
+function onlyStarter(p = state.project) {
+  return p.objects.length === 1 && isStarterBox(p.objects[0]);
+}
+const STARTER_GONE = 'Le pavé de départ est remplacé. ↶ pour le remettre.';
 
 // Le pavé mis d'office dans une nouvelle pièce, tel quel (aucune cote changée) ?
 function isStarterBox(o) {
@@ -2156,10 +2163,11 @@ async function importIntoProject(file) {
   try {
     const { positions, note } = await readModelFile(file);
     const obj = await meshObject(file.name.replace(/\.[^.]+$/, ''), positions);
-    change((p) => p.objects.push(obj));
+    const starter = onlyStarter();
+    change((p) => { if (starter) p.objects = []; p.objects.push(obj); });
     select(obj.id, true);
     state.frameNext = true;
-    toast(`« ${file.name} » ajouté${note}.`);
+    toast(`« ${file.name} » ajouté${note}.${starter ? ` ${STARTER_GONE}` : ''}`);
   } catch (e) {
     toast(`Impossible d'ouvrir ce fichier : ${e.message}`, true, 6000);
   } finally {
@@ -2878,7 +2886,8 @@ function insertTool(kind) {
   // Posé sur le plateau, à droite de la pièce actuelle
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   for (const o of shapes) { const b = buildShape(o, 0, state.meshes); for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], b.min[k]); max[k] = Math.max(max[k], b.max[k]); } }
-  const others = p.objects.some((o) => o.mode === 'add');
+  const starter = onlyStarter() && shapes.some((o) => o.mode !== 'sub');
+  const others = !starter && p.objects.some((o) => o.mode === 'add');
   const dx = others && state.resultBox ? state.resultBox.max[0] + 10 - min[0] : -(min[0] + max[0]) / 2;
   const dy = -(min[1] + max[1]) / 2;
   const objs = shapes.map((o) => {
@@ -2889,14 +2898,14 @@ function insertTool(kind) {
     else c.name = `${c.name} (${name})`;
     return c;
   });
-  change((pr) => pr.objects.push(...objs));
+  change((pr) => { if (starter) pr.objects = []; pr.objects.push(...objs); });
   const first = objs.find((o) => o.group) || objs[0];
   select(first.id, true);
   state.frameNext = true;
   if (others) {
     startSticking(first.id);
     toast(`« ${name} » ajouté. Touche la face où le poser (ou à côté de la pièce pour le laisser sur le plateau). Ses réglages sont dans l'onglet Cotes.`, false, 7000);
-  } else toast(`« ${name} » ajouté. Ses réglages sont dans l'onglet Cotes.`, false, 5000);
+  } else toast(`« ${name} » ajouté. Ses réglages sont dans l'onglet Cotes.${starter ? ` ${STARTER_GONE}` : ''}`, false, 5000);
 }
 
 // Refait les formes d'un outil avec de nouveaux réglages, au même endroit
@@ -3148,7 +3157,8 @@ async function insertMyTool(id) {
   const p = state.project;
   const n = p.objects.filter((o) => o.group && o.group.startsWith(t.name)).map((o) => o.group);
   const name = `${t.name} ${new Set(n).size + 1}`;
-  const others = p.objects.some((o) => o.mode === 'add');
+  const starter = onlyStarter() && t.objects.some((o) => o.mode !== 'sub');
+  const others = !starter && p.objects.some((o) => o.mode === 'add');
   const objs = [];
   try {
     for (const o of t.objects) {
@@ -3171,13 +3181,13 @@ async function insertMyTool(id) {
       for (const c of objs) c.pos[0] = round2(c.pos[0] + dx);
     }
   } catch (e) { return toast(`Outil inutilisable : ${e.message}`, true); }
-  change((pr) => pr.objects.push(...objs));
+  change((pr) => { if (starter) pr.objects = []; pr.objects.push(...objs); });
   select(objs[0].id, true);
   state.frameNext = true;
   if (others) {
     startSticking(objs[0].id);
     toast(`« ${name} » ajouté. Touche la face où le poser (ou à côté de la pièce pour le laisser sur le plateau).`, false, 6000);
-  } else toast(`« ${name} » ajouté.`);
+  } else toast(`« ${name} » ajouté.${starter ? ` ${STARTER_GONE}` : ''}`);
 }
 
 // =====================================================================

@@ -24,7 +24,7 @@ async def main():
         await pg.click(".tab[data-tab='tools']"); ok['vide_au_depart']= await pg.locator('#my-tools-empty').is_visible()
         # 1) Un groupe (pavé + cylindre + fichier STL), collé de biais sur une face
         await pg.set_input_files('#file-add', f"{T}/cube_binaire.stl"); await wait()
-        await pg.evaluate("""window.__etabli.change(p=>{const m=p.objects[1]; m.group='G'; m.pos=[0,0,40]; p.objects=[
+        await pg.evaluate("""window.__etabli.change(p=>{const m=p.objects.find(o=>o.type==='mesh'); m.group='G'; m.pos=[0,0,40]; p.objects=[
           {id:'a',type:'box',name:'Socle',mode:'add',part:0,group:'G',p:{L:30,l:20,H:4,r:0,c:0,cb:0},pos:[0,0,2],rot:[0,0,0],useJeu:true},
           {id:'b',type:'cyl',name:'Tige',mode:'add',part:0,group:'G',p:{D:6,H:20,Di:0,c:0,cb:0},pos:[0,0,14],rot:[0,0,0],useJeu:true},
           {id:'h',type:'cyl',name:'Trou',mode:'sub',part:0,group:'G',p:{D:3,H:6,Di:0,c:0,cb:0},pos:[10,0,2],rot:[0,0,0],useJeu:true}, m,
@@ -42,6 +42,8 @@ async def main():
         # 2) Il apparaît dans la mallette, même après avoir rechargé l'appli
         await pg.reload(); await pg.wait_for_timeout(900)
         await pg.click('#new-btn'); await wait()
+        # v0.16.5 : le pavé de départ intact serait remplacé ; on le modifie pour garder une pièce où coller l'outil
+        await pg.evaluate("window.__etabli.change(p=>{p.objects[0].p.L=42})"); await wait()
         await pg.click(".tab[data-tab='tools']")
         ok['bouton_mallette']= await pg.locator("#my-tools [data-mytool]", has_text="Mon support").count()==1
         await pg.locator("#my-tools [data-mytool]").first.click(); await wait()
