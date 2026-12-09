@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.3';
+export const VERSION = '0.16.4';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];

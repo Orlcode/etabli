@@ -23,7 +23,7 @@ async def main():
         await pg.click("[data-template='plaque']"); await wait()
         await pg.locator('#model-form select:has(option[value="incruste"])').first.select_option('incruste'); await wait()
         # sans contour (le cas avec contour est dans test_v111_corps.py)
-        fw = pg.locator('#model-form .row-line', has_text='Largeur du cadre').locator('input'); await fw.fill('0'); await fw.press('Enter'); await wait()
+        fw = pg.locator('#model-form .row-line', has_text='Largeur du contour').locator('input'); await fw.fill('0'); await fw.press('Enter'); await wait()
         objs = await pg.evaluate("window.__etabli.state.project.objects.map(o=>[o.name,o.mode,o.part])")
         R['formes'] = objs
         ok['3_formes'] = [o[0] for o in objs] == ['Plaque', 'Creux des lettres', 'Lettres à coller']

@@ -149,6 +149,7 @@ for f in *.py; do python3 "$f"; done   # chaque test doit finir par « ERR [] »
 | 0.16.1 | **Plaque prénom : fond, contour et lettres restent des corps séparés** (même avec la même couleur). Chaque forme ajoutée d'un modèle plaque porte un `body` ; `evaluateParts` groupe par couleur + corps ; la 3MF a un objet par corps. En style « incrusté », un contour optionnel (`fw`) est disponible. |
 | 0.16.2 | **Glisser une forme d'un modèle** (ex. le cadre de la plaque prénom) : au premier vrai glisser (pas un simple appui), l'appli propose de **détacher le modèle** ; oui = les formes deviennent libres, la même forme reste choisie et se glisse ensuite (`dragStart` → `state.drag.ask`, `detachTemplate(keepId, question)`) ; ↶ remet le modèle. Test : `tests/test_v162_glisser_modele.py`. |
 | 0.16.3 | **Esquisse sur une nouvelle pièce** : ajouter une esquisse ou une révolution quand la pièce ne contient que le pavé de départ jamais modifié (`isStarterBox`) le **remplace** (avant, l'esquisse par défaut 40 × 20 × 10 était exactement cachée dans ce pavé) ; ↶ le remet. Dans Cotes, le **dessin passe en premier** (sous le nom) et la liste défile jusqu'à lui. Trou, cylindre… gardent le pavé. Test : `tests/test_v163_esquisse_depart.py`. |
+| 0.16.4 | **Plaque prénom : réglages à part** — « Épaisseur du contour » (`ch`, 0 = auto : hauteur des lettres en relief ou du fond en creux) et « Taille de la police » (`fs`, 0 = auto : la plus grande qui tient). |
 
 ## Idées en attente (proposées, pas encore faites)
 

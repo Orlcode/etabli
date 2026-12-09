@@ -16,7 +16,7 @@ async def main():
         for style in ['relief', 'incruste']:
             await pg.locator('#model-form select:has(option[value="incruste"])').first.select_option(style); await wait()
             # même couleur partout
-            await pg.locator('#model-form .row-line', has_text='Largeur du cadre').locator('input').fill('2'); await pg.locator('#model-form .row-line', has_text='Largeur du cadre').locator('input').press('Enter'); await wait()
+            await pg.locator('#model-form .row-line', has_text='Largeur du contour').locator('input').fill('2'); await pg.locator('#model-form .row-line', has_text='Largeur du contour').locator('input').press('Enter'); await wait()
             names = await pg.evaluate("window.__etabli.state.parts.map(p=>p.body)")
             R[style] = names
             ok[f'{style}_3_corps_meme_couleur'] = sorted(names) == ['cadre', 'fond', 'lettres']

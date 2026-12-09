@@ -66,7 +66,7 @@ async def main():
         await pg.click('#new-btn'); await wait(); await pg.evaluate(f"{E}.addShape('plate')"); await wait()  # plaque détachée d'un modèle
         async def setrow(label, val):
             inp = pg.locator('#dims-form .row-line', has_text=label).first.locator('input'); await inp.fill(str(val)); await inp.press('Enter'); await wait()
-        await setrow('Largeur du cadre', 5); await setrow('Largeur du cadre', 0)
+        await setrow('Largeur du contour', 5); await setrow('Largeur du contour', 0)
         await setrow('Taille des vagues', 6); await setrow('Taille des vagues', 0)
         o = await pg.evaluate(f"(()=>{{const s={E}.state;return s.project.objects.find(o=>o.id===s.selected).p}})()")
         R['plate_p'] = o; ok['plaque_cadre_0'] = o['fw'] == 0 and o['wave'] == 0

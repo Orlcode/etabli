@@ -47,7 +47,8 @@ function buildIncruste(v) {
   if (fw > 0) {
     // contour (cadre) et fond : deux corps séparés ; le fond entre un peu sous le cadre (pas de faces cachées dans l'export en un bloc)
     const ov = shape === 'oval' ? 0.2 : OVERLAP;
-    out.push({ key: 'cadre', type: 'plate', name: 'Contour', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: base, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, base / 2] });
+    const ch = v.ch > 0 ? v.ch : base; // hauteur du contour : réglable à part (0 = comme le fond)
+    out.push({ key: 'cadre', type: 'plate', name: 'Contour', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: ch, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, ch / 2] });
     out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: r2(v.L - 2 * fw + 2 * ov), l: r2(v.W - 2 * fw + 2 * ov), H: base, r: Math.max(0.3, v.r - fw), fw: 0, wave: 0 }, f: { shape }, pos: [0, 0, base / 2] });
   } else {
     out.push({ key: 'fond', type: 'plate', name: 'Plaque', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: base, r: v.r, fw: 0, wave }, f: { shape }, pos: [0, 0, base / 2] });
@@ -61,7 +62,7 @@ function buildIncruste(v) {
   }
   if (v.txt && v.txt.trim() && availW > 2 && availH > 2) {
     const t = textShapes(v.txt, v.font, 10, v.bold, 0, v.italic);
-    const S = t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
+    const S = v.fs > 0 ? v.fs : t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
     const hh = depth + 0.4; // le creux dépasse un peu du dessus : coupe nette
     const f = { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic };
     out.push({ key: 'creux', type: 'text', name: 'Creux des lettres', mode: 'sub', useJeu: false, part: 0, p: { S, H: hh, G: jeu }, f, pos: [0, 0, r2(base - depth + hh / 2)] });
@@ -80,6 +81,7 @@ export const TEMPLATES = {
     params: [
       { k: 'txt', label: 'Texte', kind: 'text', def: 'Prénom' },
       { k: 'font', label: 'Police', kind: 'font', def: 'ronde' },
+      { k: 'fs', label: 'Taille de la police (0 = auto)', def: 0, step: 1, help: 'Taille des lettres, comme dans un traitement de texte : 12, 14, 20… 0 = automatique, la plus grande taille qui tient dans la plaque.' },
       { k: 'bold', label: 'Lettres épaisses (gras)', kind: 'bool', def: true },
       { k: 'italic', label: 'Italique (lettres penchées)', kind: 'bool', def: false },
       { k: 'style', label: 'Lettres', kind: 'select', def: 'relief', options: [['relief', 'En relief sur la plaque'], ['incruste', 'En creux + lettres à coller à part']] },
@@ -88,7 +90,8 @@ export const TEMPLATES = {
       { k: 'W', label: 'Hauteur', def: 40, step: 5, help: 'Taille de la plaque de haut en bas (sans les vagues).' },
       { k: 'base', label: 'Épaisseur du fond', def: 1.75, step: 0.25, help: 'Le panneau sous les lettres.' },
       { k: 'relief', label: 'Relief des lettres', def: 0.75, step: 0.25, help: 'De combien les lettres dépassent du fond. Le cadre monte à la même hauteur.', when: (v) => v.style !== 'incruste' },
-      { k: 'fw', label: 'Largeur du cadre (0 = sans)', def: 2, step: 0.5 },
+      { k: 'fw', label: 'Largeur du contour (0 = sans)', def: 2, step: 0.5 },
+      { k: 'ch', label: 'Épaisseur du contour (0 = auto)', def: 0, step: 0.25, help: 'Hauteur totale du contour, réglée à part du fond. 0 = automatique : à la hauteur des lettres en relief, ou du fond en mode creux.' },
       { k: 'depth', label: 'Profondeur du creux', def: 0.75, step: 0.25, help: 'De combien les lettres s\'enfoncent dans la plaque : le guide de collage. Doit rester plus petit que l\'épaisseur du fond.', when: (v) => v.style === 'incruste' },
       { k: 'jeu', label: 'Jeu autour des lettres', def: 0.2, step: 0.05, help: 'Le creux est plus grand que la lettre de ce nombre de mm de chaque côté, pour qu\'elle rentre malgré l\'imprécision de l\'impression. 0 = creux juste à la taille.', when: (v) => v.style === 'incruste' },
       { k: 'tl', label: 'Épaisseur des lettres à coller', def: 0.55, step: 0.1, help: 'Un peu moins que la profondeur du creux : la lettre collée reste légèrement en retrait.', when: (v) => v.style === 'incruste' },
@@ -105,11 +108,12 @@ export const TEMPLATES = {
       if (v.style === 'incruste') return buildIncruste(v);
       const out = [];
       const top = v.base + v.relief;
+      const ch = v.ch > 0 ? v.ch : top; // hauteur du contour : réglable à part (0 = comme les lettres)
       const shape = v.shape === 'oval' ? 'oval' : 'rect';
       const wave = v.shape === 'feston' ? v.wave : 0;
       const fw = v.fw > 0 ? v.fw : 0;
       if (fw > 0) {
-        out.push({ key: 'cadre', type: 'plate', name: 'Cadre', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: top, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, top / 2] });
+        out.push({ key: 'cadre', type: 'plate', name: 'Cadre', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: ch, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, ch / 2] });
         out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: r2(v.L - 2 * fw + 2 * (shape === 'oval' ? 0.2 : OVERLAP)), l: r2(v.W - 2 * fw + 2 * (shape === 'oval' ? 0.2 : OVERLAP)), H: v.base, r: Math.max(0.3, v.r - fw), fw: 0, wave: 0 }, f: { shape }, pos: [0, 0, v.base / 2] });
       } else {
         out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: v.base, r: v.r, fw: 0, wave }, f: { shape }, pos: [0, 0, v.base / 2] });
@@ -125,7 +129,7 @@ export const TEMPLATES = {
       if (v.txt && v.txt.trim() && availW > 2 && availH > 2) {
         // Taille des lettres : la plus grande qui tient dans la place libre
         const t = textShapes(v.txt, v.font, 10, v.bold, 0, v.italic);
-        const S = t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
+        const S = v.fs > 0 ? v.fs : t.width > 0 ? r2(10 * Math.min(availW / t.width, availH / t.height)) : 10;
         out.push({ key: 'lettres', type: 'text', name: 'Lettres', mode: 'add', part: v.c3, p: { S, H: v.relief }, f: { txt: v.txt, font: v.font, bold: v.bold, italic: v.italic }, pos: [0, 0, v.base + v.relief / 2] });
       }
       return out;
