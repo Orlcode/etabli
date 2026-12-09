@@ -29,6 +29,7 @@
     </div>
     <input type="file" id="file-input" hidden>
 
+    <div class="lib-block" id="tpl-block">
     <h2>Modèles prêts à remplir</h2>
     <div class="templates">
       <button data-template="plaque"><span>🏷</span><b>Plaque prénom</b><small>Texte en relief ou en creux, cadre festonné, 1 à 3 couleurs</small></button>
@@ -39,12 +40,15 @@
       <button data-template="boitier"><span>🔩</span><b>Boîtier à vis</b><small>4 plots de vis, couvercle percé</small></button>
       <button data-template="supporttel"><span>📱</span><b>Support téléphone</b><small>Pupitre incliné, fente de câble</small></button>
     </div>
+    </div>
 
     <button id="install-btn" class="ghost-btn" hidden>Installer l'appli sur ce téléphone</button>
 
+    <div class="lib-block" id="proj-block">
     <h2>Mes projets</h2>
     <p id="empty" class="hint">Aucun projet pour l'instant. Crée une pièce ou ouvre un fichier STL / 3MF : il restera enregistré ici, dans ton téléphone.</p>
     <ul id="project-list" class="project-list"></ul>
+    </div>
 
     <details class="settings">
       <summary>Réglages</summary>
@@ -86,16 +90,30 @@
     <div class="overlay-dims" id="overlay-dims"></div>
     <div class="overlay-warn" id="overlay-warn" hidden></div>
     <div class="overlay-calc" id="overlay-calc" hidden>Calcul…</div>
-    <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue">⤢</button>
-    <button class="view-btn second" id="measure-btn" aria-label="Mesurer">📏</button>
-    <button class="view-btn third" id="xray-btn" aria-label="Voir en transparence" title="Voir tout le projet en transparence">👁</button>
-    <button class="view-btn fourth" id="flat-btn" aria-label="Poser à plat sur une face" title="Poser à plat : touche la face qui doit aller sur le plateau">⤓</button>
-    <button class="view-btn fifth" id="views-btn" aria-label="Vues rapides" title="Vues rapides : dessus, face, côté…">🧭</button>
-    <button class="view-btn sixth" id="section-btn" aria-label="Vue en coupe" title="Vue en coupe : trancher la vue pour voir l'intérieur">✂</button>
+    <div class="view-tools">
+      <button class="view-btn" id="frame-btn" aria-label="Recentrer la vue" title="Recentrer la vue"><i data-icon="frame"></i></button>
+      <button class="view-btn" id="views-btn" aria-label="Vues rapides" title="Vues rapides : dessus, face, côté…"><i data-icon="views"></i></button>
+      <button class="view-btn" id="measure-btn" aria-label="Mesurer" title="Mesurer un trou ou une face"><i data-icon="ruler"></i></button>
+      <button class="view-btn" id="more-btn" aria-label="Autres outils de vue" aria-expanded="false" title="Transparence, poser à plat, coupe…"><i data-icon="more"></i></button>
+    </div>
+    <div class="view-menu" id="view-menu" hidden>
+      <button id="xray-btn" aria-label="Voir en transparence"><i data-icon="eye"></i><span>Transparence<small>Voir à travers la pièce</small></span></button>
+      <button id="flat-btn" aria-label="Poser à plat sur une face"><i data-icon="flat"></i><span>Poser à plat<small>Touche la face qui ira sur le plateau</small></span></button>
+      <button id="section-btn" aria-label="Vue en coupe"><i data-icon="cut"></i><span>Vue en coupe<small>Trancher la vue pour voir l'intérieur</small></span></button>
+    </div>
     <div class="views-bar" id="views-bar" hidden>
       <button data-view="3d">3D</button><button data-view="dessus">Dessus</button><button data-view="face">Face</button><button data-view="droite">Droite</button><button data-view="gauche">Gauche</button><button data-view="arriere">Arrière</button><button data-view="dessous">Dessous</button>
     </div>
-    <button class="quick-del" id="quick-del" aria-label="Supprimer la forme choisie" title="Supprimer cette forme" hidden>🗑</button>
+    <div class="calc-bar" aria-hidden="true"></div>
+    <!-- Barre de la forme choisie : nom (→ Cotes), ajouter / creuser, dupliquer, supprimer -->
+    <div class="sel-bar" id="sel-bar" hidden>
+      <button class="sel-name" id="sel-name" aria-label="Régler cette forme (onglet Cotes)"><span id="sel-label"></span><i data-icon="chevron"></i></button>
+      <div class="sel-mode" role="group" aria-label="Ajouter ou creuser">
+        <button id="sel-add" aria-label="Ajouter de la matière" title="Ajoute de la matière">＋</button><button id="sel-sub" aria-label="Creuser" title="Creuse la pièce">−</button>
+      </div>
+      <button class="sel-act" id="sel-dup" aria-label="Dupliquer" title="Dupliquer"><i data-icon="copy"></i></button>
+      <button class="sel-act danger" id="quick-del" aria-label="Supprimer la forme choisie" title="Supprimer cette forme"><i data-icon="trash"></i></button>
+    </div>
     <div class="measure-card" id="measure-card" hidden>
       <div id="measure-text"></div>
       <div class="measure-actions">
@@ -146,20 +164,28 @@
 
     <!-- Onglet MALLETTE -->
     <div class="panel" id="panel-tools">
+      <p class="hint small tool-tip">Touche une forme pour l'ajouter. <b>Appui long</b> sur un bouton : à quoi il sert.</p>
+      <h3>Formes</h3>
       <div class="toolbox">
-        <button data-add="box"><span>▢</span>Pavé</button>
-        <button data-add="cyl"><span>◯</span>Cylindre</button>
-        <button data-add="hole" class="sub"><span>⊙</span>Trou</button>
-        <button data-add="cone"><span>△</span>Cône</button>
-        <button data-add="sphere"><span>●</span>Sphère</button>
-        <button data-add="text"><span>A</span>Texte</button>
-        <button data-add="prism"><span>⬡</span>Prisme</button>
-        <button data-add="screw" class="sub"><span>⊕</span>Trou de vis</button>
-        <button data-add="thread"><span>≋</span>Filetage</button>
-        <button data-add="sketch"><span>✎</span>Esquisse</button>
-        <button data-add="revolve"><span>◔</span>Révolution</button>
-        <button data-add="tap" class="sub"><span>≋</span>Taraudage</button>
-        <label for="file-add"><span>⬢</span>Fichier</label>
+        <button data-add="box"><i data-icon="box"></i>Pavé</button>
+        <button data-add="cyl"><i data-icon="cyl"></i>Cylindre</button>
+        <button data-add="cone"><i data-icon="cone"></i>Cône</button>
+        <button data-add="sphere"><i data-icon="sphere"></i>Sphère</button>
+        <button data-add="prism"><i data-icon="prism"></i>Prisme</button>
+        <button data-add="text"><i data-icon="text"></i>Texte</button>
+      </div>
+      <h3>Pour creuser</h3>
+      <div class="toolbox">
+        <button data-add="hole" class="sub"><i data-icon="hole"></i>Trou</button>
+        <button data-add="screw" class="sub"><i data-icon="screw"></i>Trou de vis</button>
+        <button data-add="tap" class="sub"><i data-icon="tap"></i>Taraudage</button>
+      </div>
+      <h3>Avancé</h3>
+      <div class="toolbox">
+        <button data-add="thread"><i data-icon="thread"></i>Filetage</button>
+        <button data-add="sketch"><i data-icon="sketch"></i>Esquisse</button>
+        <button data-add="revolve"><i data-icon="revolve"></i>Révolution</button>
+        <label for="file-add"><i data-icon="mesh"></i>Fichier</label>
       </div>
       <input type="file" id="file-add" hidden>
 
@@ -174,9 +200,10 @@
       <p class="hint small">Elles sont calculées <b>de haut en bas</b> : une forme qui <b>creuse</b> retire la matière des formes placées <b>au-dessus</b> d'elle dans la liste. Une forme qui <b>ajoute</b>, placée en dessous, peut reboucher un creux. Flèches ↑ ↓ pour changer l'ordre.</p>
       <ol id="obj-list" class="obj-list"></ol>
 
-      <div class="jeu-box">
+      <div class="section jeu-box" id="jeu-section">
+        <h4>Jeu de la pièce</h4>
         <div class="row-line">
-          <span>Jeu de la pièce</span>
+          <span>Jeu</span>
           <div class="num"><button data-jeu="-1">−</button><input id="jeu-input" inputmode="decimal"><button data-jeu="1">+</button></div>
           <span class="unit">mm</span>
         </div>
@@ -184,8 +211,8 @@
         <p class="hint small">Le jeu est l'espace laissé pour que les pièces s'emboîtent. Il est ajouté automatiquement au diamètre et à la largeur des formes qui <b>creusent</b> (trous, logements). Exemple : trou de 5 + jeu de 0,2 → trou réel de 5,2 mm.</p>
       </div>
 
-      <div class="jeu-box">
-        <h3 style="margin-top:0">Cotes nommées</h3>
+      <div class="section jeu-box">
+        <h4>Cotes nommées</h4>
         <p class="hint small">Donne un nom à une cote (ex. <b>epaisseur = 3</b>), puis tape <b>=epaisseur*2</b> dans n'importe quelle case de l'onglet Cotes. Si tu changes la cote nommée, tout ce qui l'utilise se recalcule.</p>
         <div id="vars-box"></div>
       </div>
@@ -210,8 +237,8 @@
       <p class="hint small"><b>STL</b> : toute la pièce fusionnée en <b>un seul bloc</b>, pour une impression d'une seule couleur (ou avec changement de filament à une hauteur donnée).</p>
       <p class="hint small"><b>3MF</b> : <b>une pièce par couleur</b>, assemblées. Dans ElegooSlicer / OrcaSlicer, choisis le filament de chaque pièce pour imprimer en multicolore. Garde aussi l'unité (mm).</p>
 
-      <div class="cut-box" id="cut-box">
-        <h3>Couper en deux (pièce plus grande que le plateau)</h3>
+      <details class="cut-box fold-box" id="cut-box">
+        <summary>Pièce trop grande ? <b>Couper en deux</b></summary>
         <p class="hint small">Coupe la pièce par un plan, avec des <b>plots</b> d'assemblage : de petits cylindres sur une moitié, des trous (avec le jeu de la pièce) sur l'autre. Les deux moitiés sont posées <b>à plat sur leur face de coupe</b>, côte à côte, prêtes à imprimer.</p>
         <label class="field"><span>Couper selon l'axe</span><select id="cut-axis"><option value="2">Z (en hauteur, couche horizontale)</option><option value="0">X (gauche / droite)</option><option value="1">Y (avant / arrière)</option></select></label>
         <div class="row-line"><span>Position de la coupe</span><div class="num"><input id="cut-at" inputmode="decimal" aria-label="Position de la coupe"></div><span class="unit">mm</span></div>
@@ -227,7 +254,7 @@
           <button id="cut-3mf" class="primary">Couper et exporter en 3MF</button>
         </div>
         <p class="hint small" id="cut-info"></p>
-      </div>
+      </details>
     </div>
   </div>
 </section>

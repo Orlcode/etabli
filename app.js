@@ -29,8 +29,9 @@ import { fromPoly, toPoly, intersect, subtract, union } from './csg.js';
 import { evaluate as evalShapes } from './csg-eval.js';
 import { Viewer } from './viewer.js';
 import * as db from './storage.js';
+import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.15.0';
+export const VERSION = '0.16.0';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -161,6 +162,7 @@ async function renderList() {
   const ul = $('#project-list');
   ul.replaceChildren();
   $('#empty').hidden = list.length > 0;
+  $('.lib-main').classList.toggle('has-projects', list.length > 0);
   for (const p of list) {
     const open = () => openFromList(p.id);
     const img = p.thumb ? el('img', { src: p.thumb, alt: '', onclick: open }) : el('div', { class: 'noimg', onclick: open });
@@ -340,6 +342,8 @@ function openEditor(project, selectId) {
   // Le bouton « retour » d'Android ramène à la liste au lieu de fermer l'appli
   if (history.state?.screen !== 'editor') history.pushState({ screen: 'editor' }, '');
   $('#tab-model').hidden = !project.template;
+  resetScrolls($('.panels')); // nouveau projet : chaque onglet repart du haut
+  for (const t of $$('.tab')) t.classList.remove('active');
   selectTab(project.template ? 'model' : selectId ? 'dims' : 'tools');
   refreshAll();
   state.frameNext = true;
@@ -830,28 +834,33 @@ function updateGhost() {
   } catch { viewer.setGhost(null); }
 }
 
-// Corbeille rapide : un bouton posé dans la vue 3D, au coin en haut à
-// droite de la forme choisie. Il suit la forme quand on tourne la vue.
+// Barre de la forme choisie (v0.16, remplace la corbeille flottante) :
+// en bas de la vue 3D, nom de la forme (→ onglet Cotes), ajouter / creuser,
+// dupliquer, supprimer. Appelée à chaque image : on ne touche la page que si
+// quelque chose a changé.
+let selBarKey = '';
 function placeQuickDel() {
-  const btn = $('#quick-del');
-  if (!btn || !viewer) return;
+  const bar = $('#sel-bar');
+  if (!bar || !viewer) return;
   const o = selected();
-  const b = state.selBox;
-  if (!o || !b || o.tpl || state.measuring || state.placing || state.flatting || state.sticking) { btn.hidden = true; return; }
-  let x = -Infinity, y = Infinity, seen = 0;
-  for (let i = 0; i < 8; i++) {
-    const s = viewer.toScreen([i & 1 ? b.max[0] : b.min[0], i & 2 ? b.max[1] : b.min[1], i & 4 ? b.max[2] : b.min[2]]);
-    if (!s) continue;
-    seen++;
-    x = Math.max(x, s.x); y = Math.min(y, s.y);
+  const show = !!o && !o.tpl && !state.measuring && !state.placing && !state.flatting && !state.sticking && !state.section;
+  if (!show) { if (!bar.hidden) { bar.hidden = true; selBarKey = ''; } return; }
+  let d = '';
+  try { d = describe(o); } catch { /* forme invalide */ }
+  const key = `${o.id}|${o.name}|${o.mode}|${d}`;
+  if (key !== selBarKey) {
+    selBarKey = key;
+    $('#sel-label').replaceChildren(document.createTextNode(o.name), el('small', { textContent: d }));
+    $('#sel-add').className = `add${o.mode === 'add' ? ' on' : ''}`;
+    $('#sel-sub').className = `sub${o.mode === 'sub' ? ' on' : ''}`;
   }
-  if (!seen) { btn.hidden = true; return; }
-  const c = $('#view'), size = 44, w = c.clientWidth, h = c.clientHeight;
-  // Toujours dans la vue, sans cacher les boutons ⤢ et 📏 en haut à droite
-  const left = Math.max(4, Math.min(w - size - 62, x + 4));
-  const top = Math.max(48, Math.min(h - size - 4, y - size - 4));
-  btn.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
-  btn.hidden = false;
+  bar.hidden = false;
+}
+
+function setSelMode(mode) {
+  const o = selected();
+  if (!o || o.tpl || o.mode === mode) return;
+  change((p) => (find(p, o.id).mode = mode));
 }
 
 function quickDelete() {
@@ -1587,7 +1596,7 @@ function renderObjList() {
     const coque = o.shell && o.shell.t > 0 ? ` · coque ${fmt(o.shell.t)}` : '';
     const copies = (o.rep && o.rep.type !== 'none') || (o.sym && Object.keys(o.sym).length) ? ` · ×${expand(o).length}` : '';
     const li = el('li', { class: `obj ${o.mode}${sel ? ' sel' : ''}`, onclick: () => select(o.id) },
-      el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' }),
+      objIcon(o, el('span', { class: 'ic', textContent: o.mode === 'sub' && o.type === 'cyl' ? '⊙' : SHAPES[o.type].icon, style: o.mode === 'add' ? `color:${partHex(o.part || 0)}` : '' })),
       el('div', { class: 'txt' }, el('b', { textContent: o.name }), el('span', { textContent: describe(o) + arete + coque + copies + (o.group ? ` · ▣ ${o.group}` : '') })),
       el('span', { class: `badge${useless ? ' warn' : ''}`, textContent: useless ? '⚠ ne creuse rien' : MODE_LABEL[o.mode] }));
     if (useless && sel) li.title = 'Elle est avant toute forme « ajoute » : descends-la dans la liste.';
@@ -1646,7 +1655,41 @@ function checkDim(o, k, v) {
 function renderDims() {
   renderDimsBody();
   const o = selected();
-  if (o && !o.tpl) addHelp($('#dims-form'), o.type);
+  if (o && !o.tpl) { addHelp($('#dims-form'), o.type); foldDims($('#dims-form'), o); }
+}
+
+// v0.16 : icône dessinée dans la liste des formes (même dessin que dans la Mallette)
+function objIcon(o, span) {
+  let k = { box: 'box', cyl: 'cyl', cone: 'cone', sphere: 'sphere', text: 'text', prism: 'prism', screw: 'screw', thread: 'thread', sketch: 'sketch', mesh: 'mesh' }[o.type];
+  if (o.type === 'cyl' && o.mode === 'sub') k = 'hole';
+  if (o.type === 'thread' && o.mode === 'sub') k = 'tap';
+  if (o.type === 'sketch' && o.f?.op === 'revolve') k = 'revolve';
+  if (k && ICONS[k]) span.innerHTML = ICONS[k];
+  return span;
+}
+
+// v0.16 : blocs de l'onglet Cotes repliables (un petit point orange = réglage en service)
+function foldDims(form, o) {
+  for (const sec of form.querySelectorAll(':scope > .section')) {
+    const t = sec.querySelector(':scope > label.check > span, :scope > label.field > span, :scope > .row-line > span')?.firstChild?.textContent || '';
+    if (t.startsWith('Remplissage')) titleSection(sec, 'Remplissage');
+    else if (t.startsWith('Épouser')) titleSection(sec, 'Épouser la surface');
+    else if (t.startsWith('Suivre la surface')) titleSection(sec, 'Suivre la surface');
+  }
+  const used = (v) => !!v && (typeof v !== 'object' || Object.keys(v).length > 0);
+  foldSections(form, (title) => {
+    if (title === 'Remplissage') return !!o.clip;
+    if (title === 'Épouser la surface') return !!o.wrap;
+    if (title === 'Suivre la surface') return !!(o.wrap || o.roll);
+    if (title === 'Rotation') return o.rot.some((a) => Math.abs(a) > 1e-9);
+    if (title === 'Répétition') return used(o.rep) && o.rep.type !== 'none';
+    if (title === 'Symétrie (miroir)') return used(o.sym);
+    if (title === 'Groupe') return !!o.group;
+    if (title === 'Coller sur une face') return !!o.up;
+    if (title.startsWith('Arêtes')) return !!o.edges?.k?.length;
+    if (title === 'Coque creuse') return o.shell?.t > 0;
+    return false;
+  });
 }
 
 function renderDimsBody() {
@@ -1679,7 +1722,12 @@ function renderDimsBody() {
   if (o.mode === 'int') form.append(el('p', { class: 'hint small', textContent: 'Ancien mode « Commun » (n\'est plus proposé) : de la pièce calculée jusqu\'ici, il ne reste que ce qui est aussi dans cette forme. Pour le quitter, touche « + Ajouter » ou « − Creuser ».' }));
 
   // Couleur (seulement pour les formes qui ajoutent)
-  if (o.mode === 'add') form.append(colorRow('Couleur', o.part || 0, (i) => change((p) => (find(p, o.id).part = i))));
+  if (o.mode === 'add') {
+    const part = o.part || 0;
+    form.append(el('div', { class: 'section color-sec' },
+      el('h4', { textContent: 'Couleur' }, el('span', { class: 'h4-swatch', style: `background:${partHex(part)}`, title: partName(part) })),
+      colorRow('Couleur', part, (i) => change((p) => (find(p, o.id).part = i)))));
+  }
 
   // Remplissage : rogner la forme à la surface des autres formes
   if (o.mode === 'add' && o.type !== 'mesh') {
@@ -1886,15 +1934,13 @@ function addHelp(root, type) {
 
 // « ? » dans la mallette : on enveloppe chaque bouton de forme
 function initToolboxHelp() {
+  // v0.16 : plus de pastille « ? » sur chaque bouton : un appui long affiche l'aide
   for (const b of document.querySelectorAll('.toolbox [data-add]')) {
     const e = HELP[`forme:${b.dataset.add}`];
-    if (!e) continue;
-    const w = el('div', { class: 'tool' });
-    b.replaceWith(w);
-    w.append(b, helpBtn(e));
+    if (e) onLongPress(b, () => showHelp(b, e));
   }
   const fl = document.querySelector('.toolbox label[for="file-add"]');
-  if (fl) { const w = el('div', { class: 'tool' }); fl.replaceWith(w); w.append(fl, helpBtn(HELP['forme:mesh'])); }
+  if (fl) onLongPress(fl, () => showHelp(fl, HELP['forme:mesh']));
   document.addEventListener('click', (ev) => { if (!ev.target.closest('.help-btn, #help-pop')) hideHelp(); });
 }
 
@@ -3254,8 +3300,14 @@ function leaveCutPreview() {
 function selectTab(name) {
   if (name !== 'export') leaveCutPreview();
   if (name === 'export' && state.resultBox && !$('#cut-at').value) cutDefaultAt();
+  // Pièce plus grande que le plateau : la découpe s'ouvre d'elle-même
+  if (name === 'export' && !$('#overlay-warn').hidden && $('#overlay-warn').textContent === 'Dépasse du plateau') $('#cut-box').open = true;
+  // Chaque onglet garde sa position de défilement
+  const from = $('.tab.active')?.dataset.tab;
+  const top = $('.panels').scrollTop;
   for (const t of $$('.tab')) t.classList.toggle('active', t.dataset.tab === name);
   for (const p of $$('.panel')) p.hidden = p.id !== `panel-${name}`;
+  if (from !== name) rememberScroll($('.panels'), from, name, top);
 }
 
 // =====================================================================
@@ -3305,6 +3357,12 @@ function bindUI() {
     $('#tool-kits').append(el('button', { 'data-kit': kind, onclick: () => insertTool(kind) }, el('span', { textContent: T.icon }), document.createTextNode(T.toolLabel || T.label)));
   }
   initToolboxHelp();
+  paintIcons();
+  foldSections($('#panel-tools'));
+  if (allOpen()) $('#cut-box').open = true;
+  initHintClamp($('.panels'));
+  // Petite vibration quand on touche un bouton important
+  document.addEventListener('pointerdown', (e) => { if (e.target.closest('.toolbox button, .toolbox label, .tab, .sel-bar button, .view-btn, .view-menu button, .primary')) buzz(); });
 
   // Jeu de la pièce
   const setJeu = (v) => {
@@ -3324,6 +3382,19 @@ function bindUI() {
   $('#measure-close').addEventListener('click', () => setMeasuring(false));
   $('#plug-btn').addEventListener('click', plugHole);
   $('#quick-del').addEventListener('click', quickDelete);
+  $('#sel-dup').addEventListener('click', () => { if (selected() && !selected().tpl) duplicate(); });
+  $('#sel-add').addEventListener('click', () => setSelMode('add'));
+  $('#sel-sub').addEventListener('click', () => setSelMode('sub'));
+  $('#sel-name').addEventListener('click', () => selectTab('dims'));
+  // Menu ⋯ de la vue : transparence, poser à plat, coupe
+  const menu = $('#view-menu'), more = $('#more-btn');
+  const openMenu = (on) => { menu.hidden = !on; more.classList.toggle('active', on); more.setAttribute('aria-expanded', String(on)); };
+  more.addEventListener('click', (e) => { e.stopPropagation(); openMenu(menu.hidden); });
+  for (const b of menu.querySelectorAll('button')) b.addEventListener('click', () => openMenu(false));
+  document.addEventListener('pointerdown', (e) => { if (!menu.hidden && !e.target.closest('#view-menu, #more-btn')) openMenu(false); });
+  // Petit point orange sur ⋯ quand un de ses outils est en marche
+  const dot = () => more.classList.toggle('has-on', [...menu.querySelectorAll('button')].some((b) => b.classList.contains('active')));
+  new MutationObserver(dot).observe(menu, { subtree: true, attributes: true, attributeFilter: ['class'] });
   $('#fill-btn').addEventListener('click', fillHere);
   $('#xray-btn').addEventListener('click', () => setXray(!state.xray));
   $('#flat-btn').addEventListener('click', () => setFlatting(!state.flatting));

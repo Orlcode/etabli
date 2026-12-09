@@ -325,3 +325,119 @@ button.danger { color: var(--danger); }
 
 /* Mes outils : petite croix pour supprimer un outil enregistré */
 .toolbox .tool > .mytool-del { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; min-width: 24px; min-height: 0; margin: 0; padding: 0; font-size: 12px; }
+/* =====================================================================
+   V0.16 — Interface plus légère et plus claire
+   ===================================================================== */
+:root { --ease: cubic-bezier(.2,.7,.2,1); }
+svg { display: block; }
+
+/* Accueil : « Mes projets » en haut quand il y en a, modèles en carrousel */
+.lib-main { display: flex; flex-direction: column; }
+.lib-actions { order: 0; }
+#proj-block { order: 3; }
+.lib-main.has-projects #proj-block { order: 1; }
+#tpl-block { order: 2; }
+#install-btn { order: 4; }
+.settings { order: 5; }
+.templates { display: flex; overflow-x: auto; gap: 10px; scroll-snap-type: x mandatory; margin: 0 -16px; padding: 0 16px 6px; scrollbar-width: none; }
+.templates::-webkit-scrollbar { display: none; }
+.templates button { flex: 0 0 148px; min-height: 128px; scroll-snap-align: start; scroll-margin-left: 16px; }
+.lib-main.has-projects .templates button { min-height: 112px; }
+.lib-main.has-projects .templates button small { display: none; }
+.project { transition: background .15s; }
+.project:active { background: var(--line); }
+
+/* Boutons de la vue 3D : 4 ronds en colonne, le reste dans le menu ⋯ */
+.view-tools { position: absolute; right: 10px; top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.view-tools .view-btn { position: static; display: grid; place-items: center; color: #fff; transition: background .15s, transform .1s; }
+.view-btn:active { transform: scale(.92); }
+.view-btn i { display: block; }
+#more-btn { position: relative; right: auto; top: auto; }
+#more-btn.has-on::after { content: ''; position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #000; }
+.view-menu { position: absolute; right: 66px; top: 150px; z-index: 4; min-width: 230px; padding: 6px; border-radius: 14px;
+  background: rgba(24,26,30,.97); border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.5); transform-origin: top right; animation: pop .16s var(--ease); }
+.view-menu button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 6px 10px; border: none; border-radius: 10px; background: none; text-align: left; }
+.view-menu button:active { background: var(--line); }
+.view-menu button span { display: flex; flex-direction: column; font-weight: 600; font-size: 15px; }
+.view-menu button small { font-weight: 400; font-size: 12px; color: var(--muted); }
+.view-menu button.active { color: var(--accent); }
+.view-menu button.active small { color: var(--accent); opacity: .8; }
+.views-bar { right: 66px; animation: pop .16s var(--ease); }
+@keyframes pop { from { opacity: 0; transform: scale(.94); } to { opacity: 1; transform: none; } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* Avertissement : en haut, sous les dimensions (le bas est pour la barre de la forme) */
+.overlay-warn { bottom: auto; top: 52px; max-width: calc(100% - 80px); }
+
+/* Calcul en cours : une fine barre qui file en haut de la vue, au lieu d'une étiquette */
+.overlay-calc { left: 0; right: 0; top: 0; height: 3px; padding: 0; border-radius: 0; background: transparent; font-size: 0; color: transparent; overflow: hidden; }
+.overlay-calc::before { content: ''; position: absolute; top: 0; bottom: 0; width: 35%; background: var(--accent); border-radius: 3px; animation: slide 1s ease-in-out infinite; }
+@keyframes slide { from { left: -35%; } to { left: 100%; } }
+.calc-bar { display: none; }
+
+/* Barre de la forme choisie, en bas de la vue 3D */
+.sel-bar { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 6px; padding: 5px;
+  border-radius: 16px; background: rgba(24,26,30,.94); border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0,0,0,.45); animation: rise .18s var(--ease); }
+.sel-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 6px 0 10px; border: none; border-radius: 11px; background: none; text-align: left; }
+.sel-name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sel-name span small { display: block; font-weight: 400; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.sel-name i { color: var(--muted); flex: none; }
+.sel-name:active { background: var(--line); }
+.sel-mode { display: flex; border: 1px solid var(--line); border-radius: 11px; overflow: hidden; flex: none; }
+.sel-mode button { width: 44px; height: 42px; border: none; background: var(--bg); color: var(--muted); font-size: 22px; font-weight: 700; line-height: 1; }
+.sel-mode button.on.add { background: var(--accent); color: #1a1205; }
+.sel-mode button.on.sub { background: var(--danger); color: #fff; }
+.sel-act { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: none; border-radius: 11px; background: var(--bg); }
+.sel-act.danger { color: #fff; background: var(--danger); }
+.sel-act:active, .sel-mode button:active { filter: brightness(.85); }
+.quick-del { position: static; width: 44px; height: 44px; border: none; box-shadow: none; transform: none !important; will-change: auto; }
+/* Les cartes du bas (mesure, coupe, poser à plat) arrivent en glissant */
+.measure-card { animation: rise .18s var(--ease); z-index: 3; }
+
+/* Onglets : trait orange qui glisse, panneau qui apparaît en fondu */
+.tab { transition: color .15s, border-color .2s; }
+.panel:not([hidden]) { animation: fade .18s ease-out; }
+.toast:not([hidden]) { animation: rise .2s var(--ease); }
+
+/* Mallette : groupes de boutons, icônes de même taille */
+#panel-tools > h3:first-of-type { margin-top: 6px; }
+.toolbox { grid-template-columns: repeat(3, 1fr); }
+.toolbox button, .toolbox label { min-height: 66px; gap: 4px; font-size: 13.5px; transition: background .12s, transform .1s; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.toolbox button:active, .toolbox label:active { transform: scale(.96); }
+.toolbox i { color: var(--accent); display: block; }
+.toolbox .sub i { color: var(--danger); }
+.toolbox.kits { grid-template-columns: repeat(3, 1fr); }
+.tool-tip { margin: 0 0 4px; }
+
+/* Blocs repliables (onglet Cotes, Mallette) */
+.section.foldable > h4 { display: flex; align-items: center; gap: 6px; margin: 0; min-height: 40px; cursor: pointer; -webkit-user-select: none; user-select: none; }
+.section.foldable > h4::after { content: ''; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg) translateY(-2px); transition: transform .2s var(--ease); flex: none; order: 3; }
+.section.foldable.folded > h4::after { transform: rotate(-45deg); }
+.section.foldable > h4.active-dot::before { content: ''; order: 2; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.section.foldable > h4 .help-btn { order: 1; }
+.section.foldable.folded > :not(h4) { display: none !important; }
+.section.foldable:not(.folded) > :not(h4) { animation: fade .2s ease-out; }
+.section.foldable { padding-top: 2px; padding-bottom: 2px; }
+.section.foldable:not(.folded) { padding-bottom: 10px; }
+.section.foldable.folded { margin-top: 6px; }
+.section.foldable.folded + .section.foldable.folded { margin-top: 6px; }
+
+/* Textes d'aide : une seule ligne, toucher pour tout lire */
+.panels .hint.small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; cursor: pointer; margin: 4px 0 6px; }
+.panels .hint.small.open { display: block; -webkit-line-clamp: unset; }
+.panels #cut-info, .panels .hint.small.keep { display: block; -webkit-line-clamp: unset; cursor: auto; }
+
+/* Export : découpe repliée sous une ligne-titre */
+.fold-box > summary { list-style: none; display: flex; align-items: center; gap: 6px; min-height: 48px; cursor: pointer; font-size: 15px; color: var(--muted); }
+.fold-box > summary::-webkit-details-marker { display: none; }
+.fold-box > summary b { color: var(--text); }
+.fold-box > summary::after { content: ''; margin-left: auto; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform .2s; }
+.fold-box[open] > summary::after { transform: rotate(45deg); }
+.fold-box[open] > :not(summary) { animation: fade .2s ease-out; }
+
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+.h4-swatch { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); flex: none; order: 1; }
+.color-sec > h4 { text-transform: uppercase; }
+.obj .ic svg { margin: 0 auto; }

@@ -43,6 +43,7 @@ async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--use-angle=swiftshader","--enable-unsafe-swiftshader"])
         ctx = await b.new_context(viewport={"width":412,"height":915}, device_scale_factor=2, is_mobile=True, has_touch=True, accept_downloads=True, locale="fr-FR")
+        await ctx.add_init_script("try{localStorage.setItem('etabli-folds-all','1')}catch(e){}")  # v0.16 : blocs repliables tous ouverts pour les tests
         pg = await ctx.new_page(); errs=[]
         pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("console", lambda m: errs.append(m.text) if m.type=="error" else None)
         async def wait():
@@ -53,11 +54,11 @@ async def main():
         box=lambda: pg.evaluate("(()=>{const b=window.__etabli.state.resultBox; return {min:b.min,size:b.size}})()")
         R['avant']=await box()
         # Vue en transparence
-        await pg.click('#xray-btn'); await pg.wait_for_timeout(300)
+        await pg.click('#more-btn'); await pg.click('#xray-btn'); await pg.wait_for_timeout(300)
         ok['xray_on']= await pg.evaluate("window.__etabli.viewer.xray===true && document.querySelector('#xray-btn').classList.contains('active')")
         await pg.screenshot(path=f"{O}/v10_xray.png")
         # Toucher le centre de la vue (la pièce y est) en mode « Poser à plat »
-        await pg.click('#flat-btn'); await pg.wait_for_timeout(200)
+        await pg.click('#more-btn'); await pg.click('#flat-btn'); await pg.wait_for_timeout(200)
         c=await pg.evaluate("(()=>{const r=document.querySelector('#view').getBoundingClientRect(); return [r.left+r.width/2, r.top+r.height/2]})()")
         await pg.mouse.click(c[0], c[1]); await pg.wait_for_timeout(300)
         ok['carte']= await pg.evaluate("!document.querySelector('#flat-card').hidden")
@@ -107,7 +108,7 @@ async def main():
         before=await pg.evaluate("JSON.stringify(window.__etabli.state.project.objects)")
         await pg.evaluate("(()=>{const e=window.__etabli; e.state.flatPick={n:[1,0,0],owner:null}; e.layFlat('all');})()"); await wait()
         ok['modele_refuse']= before==await pg.evaluate("JSON.stringify(window.__etabli.state.project.objects)")
-        await pg.click('#xray-btn'); await pg.wait_for_timeout(200)
+        await pg.click('#more-btn'); await pg.click('#xray-btn'); await pg.wait_for_timeout(200)
         ok['xray_off']= await pg.evaluate("window.__etabli.viewer.xray===false")
         R['ok']=ok; R['tous_ok']=all(ok.values())
         print(json.dumps(R, ensure_ascii=False, indent=1)); print("ERREURS:", errs)

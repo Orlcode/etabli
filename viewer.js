@@ -74,8 +74,40 @@ void main(){
 }`;
 
 const LINE_VS = `
-attribute vec3 aPos; uniform mat4 uMVP;
-void main(){ gl_Position = uMVP * vec4(aPos, 1.0); }`;
+attribute vec3 aPos; uniform mat4 uMVP; uniform vec2 uOff;
+void main(){ vec4 p = uMVP * vec4(aPos, 1.0); p.xy += uOff * p.w; gl_Position = p; }`;
+
+// Arêtes « vives » d'un ensemble de triangles : bords ouverts, et arêtes
+// où deux faces font un angle de plus de 30°. Sert au contour de la forme choisie.
+function sharpEdges(tris) {
+  const n = tris.length / 9;
+  if (n > 150000) return new Float32Array(0); // trop gros : pas de contour
+  const key = (i) => `${Math.round(tris[i] * 1000)},${Math.round(tris[i + 1] * 1000)},${Math.round(tris[i + 2] * 1000)}`;
+  const nor = faceNormals(tris);
+  const map = new Map();
+  for (let t = 0; t < n; t++) {
+    for (let e = 0; e < 3; e++) {
+      const a = t * 9 + e * 3, b = t * 9 + ((e + 1) % 3) * 3;
+      const ka = key(a), kb = key(b);
+      if (ka === kb) continue;
+      const k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+      const m = map.get(k);
+      if (m) m.faces.push(t); else map.set(k, { a, b, faces: [t] });
+    }
+  }
+  const out = [];
+  const cos30 = Math.cos(Math.PI / 6);
+  for (const { a, b, faces } of map.values()) {
+    let sharp = faces.length !== 2;
+    if (!sharp) {
+      const [f, g] = faces;
+      const d = nor[f * 9] * nor[g * 9] + nor[f * 9 + 1] * nor[g * 9 + 1] + nor[f * 9 + 2] * nor[g * 9 + 2];
+      sharp = d < cos30;
+    }
+    if (sharp) out.push(tris[a], tris[a + 1], tris[a + 2], tris[b], tris[b + 1], tris[b + 2]);
+  }
+  return new Float32Array(out);
+}
 
 const LINE_FS = `
 precision mediump float; uniform vec4 uColor;
@@ -112,6 +144,8 @@ export class Viewer {
     this.ghostCount = 0;
     this.guideBuf = gl.createBuffer(); // lignes d'aimantation (pendant un glisser)
     this.guideCount = 0;
+    this.edgeBuf = gl.createBuffer();
+    this.edgeCount = 0;
     this.clip = [0, 0, 0, 0]; // vue en coupe : plan (normale, distance), [0,0,0,0] = sans coupe
     this.xray = false; // vue « en transparence » : on voit à travers la pièce
     this.hidden = []; // formes cachées montrées en transparence (ex. les formes qui creusent)
@@ -232,7 +266,11 @@ export class Viewer {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostNorBuf);
       gl.bufferData(gl.ARRAY_BUFFER, faceNormals(tris), gl.STATIC_DRAW);
       this.ghostColor = rgb;
-    }
+      const edges = sharpEdges(tris);
+      this.edgeCount = edges.length / 3;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, edges, gl.STATIC_DRAW);
+    } else this.edgeCount = 0;
     this.requestRender();
   }
 
@@ -354,11 +392,15 @@ export class Viewer {
       gl.disable(gl.BLEND);
     } else {
       gl.uniform1f(uAlpha, 1);
+      gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(1, 2);
       drawList(this.meshes, this.tint);
+      gl.disable(gl.POLYGON_OFFSET_FILL);
     }
     gl.disableVertexAttribArray(an);
 
-    // 3) Le fantôme de la forme sélectionnée
+    // 3) La forme sélectionnée (v0.16) : un voile léger de sa couleur, et son
+    //    contour : net là où on la voit, pâle là où elle est cachée (ex. un trou).
     if (this.ghostCount) {
       gl.useProgram(this.meshProg);
       const ap = gl.getAttribLocation(this.meshProg, 'aPos');
@@ -372,14 +414,60 @@ export class Viewer {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.ghostNorBuf);
       gl.enableVertexAttribArray(an);
       gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
-      gl.disable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
-      gl.blendColor(0, 0, 0, 0.32);
       gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
-      gl.drawArrays(gl.TRIANGLES, 0, this.ghostCount);
+      gl.depthMask(false);
+      // a) la partie cachée derrière la matière (ex. un trou) : très pâle,
+      //    seulement les faces tournées vers nous et vraiment cachées
+      if (this.edgeCount) {
+        gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK);
+        gl.depthFunc(gl.GREATER);
+        gl.blendColor(0, 0, 0, 0.2);
+        gl.drawArrays(gl.TRIANGLES, 0, this.ghostCount);
+        gl.disable(gl.CULL_FACE);
+      } else {
+        gl.disable(gl.DEPTH_TEST);
+        gl.blendColor(0, 0, 0, 0.32);
+        gl.drawArrays(gl.TRIANGLES, 0, this.ghostCount);
+      }
+      // b) faces visibles : un peu plus marqué
+      if (this.edgeCount) {
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.enable(gl.CULL_FACE);
+        gl.blendColor(0, 0, 0, 0.22);
+        gl.drawArrays(gl.TRIANGLES, 0, this.ghostCount);
+        gl.disable(gl.CULL_FACE);
+      }
+      gl.disableVertexAttribArray(an);
+      // c) contour : trait épais (dessiné plusieurs fois, décalé d'un pixel)
+      if (this.edgeCount) {
+        gl.useProgram(this.lineProg);
+        const lp = gl.getAttribLocation(this.lineProg, 'aPos');
+        const lc = gl.getUniformLocation(this.lineProg, 'uColor');
+        const uOff = gl.getUniformLocation(this.lineProg, 'uOff');
+        gl.uniformMatrix4fv(gl.getUniformLocation(this.lineProg, 'uMVP'), false, mvp);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.edgeBuf);
+        gl.enableVertexAttribArray(lp);
+        gl.vertexAttribPointer(lp, 3, gl.FLOAT, false, 0, 0);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        const [r, g, b] = this.ghostColor.map((c) => c * 0.7 + 0.3);
+        const px = Math.max(1, (window.devicePixelRatio || 1) * 0.6);
+        const ox = (2 * px) / Math.max(1, this.canvas.width), oy = (2 * px) / Math.max(1, this.canvas.height);
+        const offs = [[0, 0], [ox, 0], [-ox, 0], [0, oy], [0, -oy]];
+        gl.depthFunc(gl.GREATER); // arêtes cachées : pâles
+        gl.uniform4fv(lc, [r, g, b, 0.22]);
+        gl.uniform2fv(uOff, [0, 0]);
+        gl.drawArrays(gl.LINES, 0, this.edgeCount);
+        gl.depthFunc(gl.LEQUAL); // arêtes visibles : nettes
+        gl.uniform4fv(lc, [r, g, b, 1]);
+        for (const o of offs) { gl.uniform2fv(uOff, o); gl.drawArrays(gl.LINES, 0, this.edgeCount); }
+        gl.uniform2fv(uOff, [0, 0]);
+      }
+      gl.depthFunc(gl.LESS);
+      gl.depthMask(true);
       gl.disable(gl.BLEND);
       gl.enable(gl.DEPTH_TEST);
-      gl.disableVertexAttribArray(an);
     }
     // 4) Lignes d'aimantation, par-dessus tout
     if (this.guideCount) {

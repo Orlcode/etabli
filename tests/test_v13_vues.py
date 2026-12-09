@@ -12,6 +12,7 @@ async def main():
     async with async_playwright() as p:
         b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--use-angle=swiftshader","--enable-unsafe-swiftshader"])
         ctx = await b.new_context(viewport={"width":412,"height":915}, device_scale_factor=2, is_mobile=True, has_touch=True, accept_downloads=True, locale="fr-FR")
+        await ctx.add_init_script("try{localStorage.setItem('etabli-folds-all','1')}catch(e){}")  # v0.16 : blocs repliables tous ouverts pour les tests
         pg = await ctx.new_page(); errs=[]
         pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("console", lambda m: errs.append(m.text) if m.type=="error" else None)
         async def wait():
@@ -43,7 +44,7 @@ async def main():
         # 2) Vue en coupe : rien de rouge sans coupe, du rouge (intérieur) avec
         await pg.click('#views-btn'); await pg.click("[data-view='face']"); await pg.wait_for_timeout(200)
         r0=await pg.evaluate(RED)
-        await pg.click('#section-btn'); await pg.wait_for_timeout(200)
+        await pg.click('#more-btn'); await pg.click('#section-btn'); await pg.wait_for_timeout(200)
         ok['carte_coupe']= await pg.locator('#section-card').is_visible()
         await pg.click("#section-axis [data-axis='1']"); await pg.wait_for_timeout(200)
         clip=await pg.evaluate("window.__etabli.viewer.clip"); R['clip']=clip
