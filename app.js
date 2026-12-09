@@ -31,7 +31,7 @@ import { Viewer } from './viewer.js';
 import * as db from './storage.js';
 import { foldSections, titleSection, initHintClamp, rememberScroll, resetScrolls, buzz, onLongPress, paintIcons, allOpen, ICONS } from './ui.js';
 
-export const VERSION = '0.16.0';
+export const VERSION = '0.16.1';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -1259,7 +1259,7 @@ async function doCut(kind) {
       for (const t of tris) { all.set(t, o); o += t.length; }
       blob = writeSTL(all, name);
     } else {
-      blob = write3MF(r.halves.flatMap((h) => h.parts.map((p) => ({ name: `${h.name} · ${partName(p.part)}`, tris: p.tris, color: partHex(p.part) }))), name);
+      blob = write3MF(r.halves.flatMap((h) => h.parts.map((p) => ({ name: `${h.name} · ${partName(p.part)}${p.body ? ` (${p.body})` : ''}`, tris: p.tris, color: partHex(p.part) }))), name);
     }
     download(blob, `${name}-decoupe.${kind}`);
     toast(`${name}-decoupe.${kind} enregistré dans Téléchargements.${r.warnings.length ? ` ${r.warnings[0]}` : ''}`);
@@ -1444,7 +1444,7 @@ async function compute() {
     // On envoie des copies (le worker « reçoit » les données, elles quittent l'appli)
     shapes = p.objects.flatMap((o) => expand(o).map(({ obj, cid, mir }) => {
       const { poly } = shapeOf(obj, cid, mir);
-      return { mode: o.mode, grp: o.id, part: o.part || 0, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
+      return { mode: o.mode, grp: o.id, part: o.part || 0, body: o.body, pos: poly.pos.slice(), sizes: poly.sizes.slice(), min: poly.min, max: poly.max };
     }));
   } catch (e) {
     return toast(e.message, true);
@@ -3280,7 +3280,7 @@ async function exportAs(kind) {
       // 3MF : une pièce par couleur (le trancheur peut donner un filament à chacune)
       const h = await healTris(state.parts.map((p) => p.tris));
       state.lastOpen = h.open;
-      blob = write3MF(state.parts.map((p, i) => ({ name: partName(p.part), tris: h.arrays[i], color: partHex(p.part) })), name);
+      blob = write3MF(state.parts.map((p, i) => ({ name: `${partName(p.part)}${p.body ? ` (${p.body})` : ''}`, tris: h.arrays[i], color: partHex(p.part) })), name);
     }
     download(blob, `${name}.${kind}`);
     toast(`${name}.${kind} enregistré dans Téléchargements.${state.lastOpen ? OPEN_WARN : ''}`);

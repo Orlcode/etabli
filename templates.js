@@ -43,11 +43,19 @@ function buildIncruste(v) {
   const space = v.space ?? 10;
   const shape = v.shape === 'oval' ? 'oval' : 'rect';
   const wave = v.shape === 'feston' ? v.wave : 0;
-  out.push({ key: 'fond', type: 'plate', name: 'Plaque', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: base, r: v.r, fw: 0, wave }, f: { shape }, pos: [0, 0, base / 2] });
-  let availW = v.L - 2 * v.margin - 2 * jeu;
-  const availH = v.W - 2 * v.margin - 2 * jeu;
+  const fw = v.fw > 0 ? v.fw : 0;
+  if (fw > 0) {
+    // contour (cadre) et fond : deux corps séparés ; le fond entre un peu sous le cadre (pas de faces cachées dans l'export en un bloc)
+    const ov = shape === 'oval' ? 0.2 : OVERLAP;
+    out.push({ key: 'cadre', type: 'plate', name: 'Contour', mode: 'add', part: v.c1, p: { L: v.L, l: v.W, H: base, r: v.r, fw, wave }, f: { shape }, pos: [0, 0, base / 2] });
+    out.push({ key: 'fond', type: 'plate', name: 'Fond', mode: 'add', part: v.c2, p: { L: r2(v.L - 2 * fw + 2 * ov), l: r2(v.W - 2 * fw + 2 * ov), H: base, r: Math.max(0.3, v.r - fw), fw: 0, wave: 0 }, f: { shape }, pos: [0, 0, base / 2] });
+  } else {
+    out.push({ key: 'fond', type: 'plate', name: 'Plaque', mode: 'add', part: v.c2, p: { L: v.L, l: v.W, H: base, r: v.r, fw: 0, wave }, f: { shape }, pos: [0, 0, base / 2] });
+  }
+  let availW = v.L - 2 * fw - 2 * v.margin - 2 * jeu;
+  const availH = v.W - 2 * fw - 2 * v.margin - 2 * jeu;
   if (v.holes > 0) {
-    const hx = v.L / 2 - v.holes / 2 - 3;
+    const hx = v.L / 2 - fw - v.holes / 2 - 3;
     for (const s of [-1, 1]) out.push({ key: `trou${s}`, type: 'cyl', name: s < 0 ? 'Trou gauche' : 'Trou droit', mode: 'sub', part: 0, p: { D: v.holes, H: base + 1, Di: 0 }, pos: [r2(s * hx), 0, base / 2] });
     availW -= 2 * (v.holes + 4);
   }
@@ -80,7 +88,7 @@ export const TEMPLATES = {
       { k: 'W', label: 'Hauteur', def: 40, step: 5, help: 'Taille de la plaque de haut en bas (sans les vagues).' },
       { k: 'base', label: 'Épaisseur du fond', def: 1.75, step: 0.25, help: 'Le panneau sous les lettres.' },
       { k: 'relief', label: 'Relief des lettres', def: 0.75, step: 0.25, help: 'De combien les lettres dépassent du fond. Le cadre monte à la même hauteur.', when: (v) => v.style !== 'incruste' },
-      { k: 'fw', label: 'Largeur du cadre (0 = sans)', def: 2, step: 0.5, when: (v) => v.style !== 'incruste' },
+      { k: 'fw', label: 'Largeur du cadre (0 = sans)', def: 2, step: 0.5 },
       { k: 'depth', label: 'Profondeur du creux', def: 0.75, step: 0.25, help: 'De combien les lettres s\'enfoncent dans la plaque : le guide de collage. Doit rester plus petit que l\'épaisseur du fond.', when: (v) => v.style === 'incruste' },
       { k: 'jeu', label: 'Jeu autour des lettres', def: 0.2, step: 0.05, help: 'Le creux est plus grand que la lettre de ce nombre de mm de chaque côté, pour qu\'elle rentre malgré l\'imprécision de l\'impression. 0 = creux juste à la taille.', when: (v) => v.style === 'incruste' },
       { k: 'tl', label: 'Épaisseur des lettres à coller', def: 0.55, step: 0.1, help: 'Un peu moins que la profondeur du creux : la lettre collée reste légèrement en retrait.', when: (v) => v.style === 'incruste' },
@@ -89,7 +97,7 @@ export const TEMPLATES = {
       { k: 'r', label: 'Arrondi des coins', def: 6, step: 1 },
       { k: 'margin', label: 'Marge autour du texte', def: 4, step: 1, help: 'Espace libre entre les lettres et le cadre. La taille des lettres s\'ajuste toute seule.' },
       { k: 'holes', label: 'Trous de fixation Ø (0 = aucun)', def: 0, step: 0.5 },
-      { k: 'c1', label: 'Couleur du cadre', kind: 'color', def: 2, when: (v) => v.style !== 'incruste' },
+      { k: 'c1', label: 'Couleur du cadre', kind: 'color', def: 2 },
       { k: 'c2', label: 'Couleur du fond', kind: 'color', def: 1 },
       { k: 'c3', label: 'Couleur des lettres', kind: 'color', def: 3 },
     ],
@@ -357,7 +365,7 @@ TEMPLATES.supporttel = {
 TEMPLATES.incruste = {
   hidden: true, label: 'Plaque prénom', toolLabel: 'Plaque à incruster', icon: '🔤', desc: TEMPLATES.plaque.desc,
   params: TEMPLATES.plaque.params,
-  build: (v) => TEMPLATES.plaque.build({ ...defaults('plaque'), ...v, style: 'incruste' }),
+  build: (v) => TEMPLATES.plaque.build({ ...defaults('plaque'), fw: 0, ...v, style: 'incruste' }),
 };
 
 export function defaults(kind) {
@@ -366,7 +374,8 @@ export function defaults(kind) {
 
 // Fabrique les formes complètes (avec identifiants stables)
 export function buildTemplate(kind, values) {
+  const sep = kind === 'plaque' || kind === 'incruste'; // cadre, fond, lettres : toujours des corps séparés
   return TEMPLATES[kind].build(values).map((o) => ({
-    id: `tpl-${o.key}`, tpl: true, rot: [0, 0, 0], useJeu: true, ...o,
+    id: `tpl-${o.key}`, tpl: true, rot: [0, 0, 0], useJeu: true, ...(sep && o.mode === 'add' ? { body: o.key } : {}), ...o,
   }));
 }

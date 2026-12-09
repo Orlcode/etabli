@@ -66,8 +66,11 @@ export function evaluate(shapes, heal = false) {
 // Chaque partie garde ses formes « ajouter » ; les formes « creuser » et
 // « garder le commun » s'appliquent à toutes les parties (un trou traverse tout).
 export function evaluateParts(shapes, heal = false) {
+  // Un corps = une couleur (part) ET, si la forme en donne un, son corps (body) :
+  // deux corps de même couleur restent des pièces séparées (modèles : cadre, fond, lettres…)
+  const keyOf = (s) => `${s.part || 0}|${s.body ?? ''}`;
   const parts = [];
-  for (const s of shapes) if (s.mode === 'add' && !parts.includes(s.part || 0)) parts.push(s.part || 0);
-  if (parts.length <= 1) return [{ part: parts[0] || 0, tris: evaluate(shapes, heal) }];
-  return parts.map((p) => ({ part: p, tris: evaluate(shapes.filter((s) => s.mode !== 'add' || (s.part || 0) === p), heal) }));
+  for (const s of shapes) if (s.mode === 'add' && !parts.some((p) => p.key === keyOf(s))) parts.push({ key: keyOf(s), part: s.part || 0, body: s.body });
+  if (parts.length <= 1) return [{ part: parts[0]?.part || 0, body: parts[0]?.body, tris: evaluate(shapes, heal) }];
+  return parts.map((p) => ({ part: p.part, body: p.body, tris: evaluate(shapes.filter((s) => s.mode !== 'add' || keyOf(s) === p.key), heal) }));
 }
